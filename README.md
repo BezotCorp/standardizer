@@ -10,6 +10,10 @@ cargo install standardizer --locked
 
 Standardizer requires Git and the formatting tools needed by the files being processed. Rust files use `rustfmt`; JavaScript, TypeScript, JSON, JSONC, CSS, GraphQL, Markdown and YAML files use Biome.
 
+Formatting tools can be installed and managed directly through Standardizer using its command-line or graphical tool manager.
+
+Rustfmt installation management requires Rustup.
+
 ## Usage
 
 ```sh
@@ -30,8 +34,7 @@ Standardizer preserves:
 - Untracked files.
 - Tracked files with unstaged modifications.
 - Partially staged files.
-- Files whose content, type, executable mode or index entry changes
-  unexpectedly during processing, when those changes can be detected.
+- Files whose content, type, executable mode or index entry changes unexpectedly during processing, when those changes can be detected.
 
 Files without unstaged modifications remain eligible for processing, including files that have not been explicitly staged.
 
@@ -58,12 +61,86 @@ Automatically staged deletions are reported individually.
 
 ### Tool management
 
+Standardizer provides both a command-line and a graphical interface for managing formatting tools.
+
 ```sh
-standardizer tools            # open the graphical tool manager
-standardizer tools status     # show available tool installations
+standardizer tools
+standardizer tools ui
+standardizer tools status
+```
+
+The graphical tool manager displays:
+
+- Required and active versions.
+- Active executable source and path.
+- Managed installation status and path.
+- Installation, reinstallation and uninstallation actions.
+- Manual status refresh.
+
+Available operations depend on the installation state of the selected tool.
+
+#### Biome
+
+```sh
 standardizer tools install biome
+standardizer tools reinstall biome
 standardizer tools uninstall biome
 ```
+
+Standardizer can resolve Biome from:
+
+1. The project's local installation.
+2. The Standardizer-managed installation.
+3. The system PATH.
+
+The selected installation must satisfy the minimum version requirements defined by Standardizer's embedded tool configuration.
+
+Standardizer manages its own Biome installation independently of external installations.
+
+Reinstallation and uninstallation only affect the Standardizer-managed copy. Project and system installations are not removed or replaced.
+
+#### Rustfmt
+
+```sh
+standardizer tools install rustfmt
+standardizer tools reinstall rustfmt
+standardizer tools uninstall rustfmt
+```
+
+Rustfmt is managed through Rustup and belongs to the active Rust toolchain.
+
+Standardizer does not distribute its own copy of Rustfmt or impose a specific Rustfmt version.
+
+The tool manager detects the installed version dynamically, including after an external Rust toolchain update.
+
+Unlike Biome, Rustfmt is a shared toolchain component. Reinstalling or uninstalling it can affect other projects and applications using the active Rust toolchain.
+
+Rustfmt reinstallation removes the existing component before installing it again. If installation fails, Rustfmt may remain unavailable.
+
+#### Operation confirmation
+
+Reinstallation and uninstallation require explicit confirmation.
+
+The graphical interface displays operation-specific warnings:
+
+- Orange warnings for reinstallation.
+- Red warnings for uninstallation.
+
+Warnings distinguish between Standardizer-managed Biome installations and shared Rustup components.
+
+For non-interactive command-line usage, confirmation can be provided explicitly:
+
+```sh
+standardizer tools reinstall biome --yes
+standardizer tools uninstall biome --yes
+
+standardizer tools reinstall rustfmt --yes
+standardizer tools uninstall rustfmt --yes
+```
+
+The `--yes` option bypasses interactive confirmation but does not suppress operation warnings.
+
+#### Help and version
 
 `standardizer --help` (or `<command> --help`) prints usage, and `standardizer --version` prints the installed version.
 
@@ -110,11 +187,9 @@ The developer configuration is intended to remain local to each developer and mu
 
 When running `fix`, Standardizer:
 
-- Adds `/.standardizer/dev.json` to the repository's local Git exclusions
-  in `.git/info/exclude`.
+- Adds `/.standardizer/dev.json` to the repository's local Git exclusions in `.git/info/exclude`.
 - Preserves existing exclusion rules.
-- Removes the developer configuration from the Git index if it is tracked,
-  without deleting the local file.
+- Removes the developer configuration from the Git index if it is tracked, without deleting the local file.
 
 Standardizer does not modify `.gitignore` or rewrite Git history.
 
@@ -126,7 +201,7 @@ Running `check` does not modify configuration files, Git exclusions or the Git i
 
 Standardizer embeds binary data defining file routing and tool configuration.
 
-These data files are generated from version-controlled RON sources using `standardizer-generate-data`.
+These data files are generated from version-controlled RON sources using [`standardizer-generate-data`](https://github.com/BezotCorp/standardizer-generate-data).
 
 The published crate contains the generated binary data and does not require the data generator.
 
@@ -172,9 +247,25 @@ cargo clippy --locked --all-targets -- -D warnings
 
 CI validates production builds on Linux and Windows.
 
-The test suite covers configuration resolution, developer configuration protection, Git index preservation, concurrent file modifications and automatic deletion staging.
+The integration test suite covers:
 
-Integration tests use independent temporary Git repositories.
+- Configuration resolution and validation.
+- Developer configuration protection.
+- Tracked, untracked and partially staged files.
+- Git index and working tree preservation.
+- Automatic deletion staging.
+- Concurrent file and Git index modifications.
+- Concurrent Standardizer executions.
+- Git operations occurring during processing.
+- Git hooks.
+- Formatter availability and failures.
+- Repository integrity.
+
+Integration tests use independent temporary Git repositories prepared by [`standardizer-prepare-test-repository`](https://github.com/BezotCorp/standardizer-prepare-test-repository).
+
+Each integration test operates on its own prepared repository and can modify its state to reproduce the required scenario.
+
+Tests do not initialize Git repositories themselves. Repository preparation is delegated to the dedicated preparation tool.
 
 ## Package integrity
 

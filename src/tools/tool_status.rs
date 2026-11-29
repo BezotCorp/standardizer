@@ -42,10 +42,6 @@ impl ToolStatus {
         &self.managed_path
     }
 
-    pub(crate) fn managed_state(&self) -> ManagedToolState {
-        self.managed_state
-    }
-
     pub(crate) fn managed_installed(&self) -> bool {
         self.managed_state.is_installed()
     }

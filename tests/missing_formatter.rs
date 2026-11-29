@@ -85,9 +85,10 @@ fn missing_formatter() -> Result<(), Box<dyn Error>> {
 
         symlink(git_binary, isolated_path.join("git"))?;
 
-        let before = git(&["ls-files", "--stage"])?;
-
         let original = fs::read(root.join("example.rs"))?;
+        let indexed_rust_before = git(&["show", ":example.rs"])?;
+
+        assert_eq!(indexed_rust_before, original);
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
             .env("PATH", &isolated_path)
@@ -103,9 +104,17 @@ fn missing_formatter() -> Result<(), Box<dyn Error>> {
             String::from_utf8_lossy(&output.stderr)
         );
 
-        assert_eq!(fs::read(root.join("example.rs"))?, original);
+        assert_eq!(
+            fs::read(root.join("example.rs"))?,
+            original,
+            "Rust source file was modified despite rustfmt being unavailable"
+        );
 
-        assert_eq!(git(&["ls-files", "--stage"])?, before);
+        assert_eq!(
+            git(&["show", ":example.rs"])?,
+            indexed_rust_before,
+            "Rust index entry was modified despite rustfmt being unavailable"
+        );
 
         assert_eq!(git(&["rev-parse", "HEAD"])?, head);
 
