@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -ne 2 ]; then
-  echo "usage: publish-rust-crate.sh <crate-name> <owner/repository>" >&2
+if [ "$#" -lt 2 ]; then
+  echo "usage: publish-rust-crate.sh <crate-name> <owner/repository> [cargo-publish-options...]" >&2
   exit 2
 fi
 
 CRATE_NAME="$1"
 REPOSITORY="$2"
+shift 2
 RELEASE_VERSION="${RELEASE_VERSION:?RELEASE_VERSION is required}"
 
 DECLARED_VERSION="$(
@@ -52,9 +53,10 @@ esac
 if [ "$CRATE_PUBLISHED" = false ]; then
   echo "Publishing $CRATE_NAME $RELEASE_VERSION to crates.io..."
 
-  ./scripts/check-package-integrity.sh
-
-  cargo publish --package "$CRATE_NAME" --locked --allow-dirty --no-default-features --features bin
+  ./scripts/with-production-data.sh bash -euo pipefail -c '
+    ./scripts/check-package-integrity.sh
+    cargo publish --package "$@"
+  ' bash "$CRATE_NAME" --locked "$@"
 else
   echo "$CRATE_NAME $RELEASE_VERSION is already published on crates.io."
 fi

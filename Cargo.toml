@@ -12,18 +12,8 @@ include = [
   "/src/**",
   "/LICENSE",
   "/data/routing.bin",
-  "/data/routing.ron",
   "/data/tools.bin",
-  "/data/tools.ron",
 ]
-
-[features]
-default = ["ron"]
-ron = [
-  "standardizer-common/source",
-  "standardizer-common/encode",
-]
-bin = []
 
 [dependencies]
 semver = "1"
@@ -39,5 +29,5 @@ eframe = { version = "0.37", default-features = false, features = [
   "wayland",
   "x11",
 ] }
-standardizer-common = { version = "=2.3.0", features = ["decode"] }
+standardizer-common = { version = "=2.3.0", default-features = false, features = ["decode"] }
 serde_json = "1"

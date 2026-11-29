@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 cd "$ROOT"
 
-for TOOL in git cargo rustc; do
+for TOOL in git cargo rustc bash; do
   if ! command -v "$TOOL" >/dev/null 2>&1; then
     printf 'Required tool not found: %s\n' "$TOOL" >&2
     exit 1
