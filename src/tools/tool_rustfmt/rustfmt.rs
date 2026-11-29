@@ -1,32 +1,47 @@
+use crate::tools::ToolManager;
 use crate::{cargo_metadata::CargoMetadata, goals::ConformanceIntent};
-use std::{error::Error, path::Path, process::Command};
+use standardizer_common::tools::Tool;
+use std::{
+    error::Error,
+    io::{self, IsTerminal, Write},
+    path::Path,
+    process::Command,
+};
 
 pub(crate) struct Rustfmt;
 
 impl Rustfmt {
     pub(crate) fn verify(root: &Path) -> Result<bool, Box<dyn Error>> {
-        let output = match Command::new("rustfmt")
-            .current_dir(root)
-            .arg("--version")
-            .output()
-        {
-            Ok(output) => output,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                eprintln!("standardizer: rustfmt absent, fichiers correspondants ignorés");
-                return Ok(false);
-            }
-            Err(error) => return Err(error.into()),
-        };
-
-        if !output.status.success() {
-            return Err(format!(
-                "rustfmt indisponible : {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )
-            .into());
+        if ToolManager::resolve(Tool::Rustfmt, Some(root))?.is_some() {
+            return Ok(true);
         }
 
-        Ok(true)
+        eprintln!("standardizer: Rustfmt is unavailable");
+        eprintln!("Install Rustfmt using `standardizer tools install rustfmt`");
+        eprintln!("Rustup is required: https://rustup.rs/");
+
+        if io::stdin().is_terminal() && io::stdout().is_terminal() {
+            print!("Install Rustfmt for the active Rust toolchain? [y/N] ");
+            io::stdout().flush()?;
+
+            let mut answer = String::new();
+            io::stdin().read_line(&mut answer)?;
+
+            if matches!(
+                answer.trim().to_ascii_lowercase().as_str(),
+                "y" | "yes" | "o" | "oui",
+            ) {
+                ToolManager::install(Tool::Rustfmt)?;
+
+                if ToolManager::resolve(Tool::Rustfmt, Some(root))?.is_some() {
+                    return Ok(true);
+                }
+
+                return Err("Rustfmt was installed but is unavailable in PATH".into());
+            }
+        }
+
+        Ok(false)
     }
 
     pub(crate) fn execute(
@@ -44,7 +59,10 @@ impl Rustfmt {
 
         for path in files {
             let absolute = root.join(path);
-            let mut command = Command::new("rustfmt");
+            let executable =
+                ToolManager::resolve(Tool::Rustfmt, Some(root))?.ok_or("Rustfmt is unavailable")?;
+
+            let mut command = Command::new(executable.path());
 
             command.current_dir(root);
 

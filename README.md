@@ -1,7 +1,6 @@
 # Standardizer
 
-Standardizer checks or fixes the conformance of files in a Git repository by
-dispatching them to `rustfmt` or Biome.
+Standardizer checks or fixes the conformance of files in a Git repository by dispatching them to `rustfmt` or Biome.
 
 ## Installation
 
@@ -9,9 +8,11 @@ dispatching them to `rustfmt` or Biome.
 cargo install standardizer --locked
 ```
 
-Standardizer requires Git and the formatting tools needed by the files being
-processed. Rust files use `rustfmt`; JavaScript, TypeScript, JSON, JSONC, CSS,
-GraphQL, Markdown and YAML files use Biome.
+Standardizer requires Git and the formatting tools needed by the files being processed. Rust files use `rustfmt`; JavaScript, TypeScript, JSON, JSONC, CSS, GraphQL, Markdown and YAML files use Biome.
+
+Formatting tools can be installed and managed directly through Standardizer using its command-line or graphical tool manager.
+
+Rustfmt installation management requires Rustup.
 
 ## Usage
 
@@ -22,11 +23,9 @@ standardizer fix
 
 `check` reports non-conforming files without modifying files or the Git index.
 
-`fix` applies supported corrections, stages the resulting changes and handles
-file deletions according to the repository configuration.
+`fix` applies supported corrections, stages the resulting changes and handles file deletions according to the repository configuration.
 
-Both commands process tracked files whose working tree content matches the
-Git index.
+Both commands process tracked files whose working tree content matches the Git index.
 
 ### File protection
 
@@ -35,24 +34,17 @@ Standardizer preserves:
 - Untracked files.
 - Tracked files with unstaged modifications.
 - Partially staged files.
-- Files whose content, type, executable mode or index entry changes
-  unexpectedly during processing, when those changes can be detected.
+- Files whose content, type, executable mode or index entry changes unexpectedly during processing, when those changes can be detected.
 
-Files without unstaged modifications remain eligible for processing,
-including files that have not been explicitly staged.
+Files without unstaged modifications remain eligible for processing, including files that have not been explicitly staged.
 
-Standardizer verifies file and index consistency before formatting and
-before staging corrections. These checks reduce the risk of including
-unrelated changes but do not provide atomic protection against concurrent
-modifications.
+Standardizer verifies file and index consistency before formatting and before staging corrections. These checks reduce the risk of including unrelated changes but do not provide atomic protection against concurrent modifications.
 
 ### Automatic deletion staging
 
-By default, `fix` automatically stages unstaged deletions when they are the
-only remaining unstaged changes in the repository.
+By default, `fix` automatically stages unstaged deletions when they are the only remaining unstaged changes in the repository.
 
-If any unstaged modification or non-ignored untracked file remains,
-Standardizer does not automatically stage any deletion.
+If any unstaged modification or non-ignored untracked file remains, Standardizer does not automatically stage any deletion.
 
 This policy also applies to deletions occurring during execution.
 
@@ -69,20 +61,92 @@ Automatically staged deletions are reported individually.
 
 ### Tool management
 
+Standardizer provides both a command-line and a graphical interface for managing formatting tools.
+
 ```sh
-standardizer tools            # open the graphical tool manager
-standardizer tools status     # show available tool installations
+standardizer tools
+standardizer tools ui
+standardizer tools status
+```
+
+The graphical tool manager displays:
+
+- Required and active versions.
+- Active executable source and path.
+- Managed installation status and path.
+- Installation, reinstallation and uninstallation actions.
+- Manual status refresh.
+
+Available operations depend on the installation state of the selected tool.
+
+#### Biome
+
+```sh
 standardizer tools install biome
+standardizer tools reinstall biome
 standardizer tools uninstall biome
 ```
 
-`standardizer --help` (or `<command> --help`) prints usage, and
-`standardizer --version` prints the installed version.
+Standardizer can resolve Biome from:
+
+1. The project's local installation.
+2. The Standardizer-managed installation.
+3. The system PATH.
+
+The selected installation must satisfy the minimum version requirements defined by Standardizer's embedded tool configuration.
+
+Standardizer manages its own Biome installation independently of external installations.
+
+Reinstallation and uninstallation only affect the Standardizer-managed copy. Project and system installations are not removed or replaced.
+
+#### Rustfmt
+
+```sh
+standardizer tools install rustfmt
+standardizer tools reinstall rustfmt
+standardizer tools uninstall rustfmt
+```
+
+Rustfmt is managed through Rustup and belongs to the active Rust toolchain.
+
+Standardizer does not distribute its own copy of Rustfmt or impose a specific Rustfmt version.
+
+The tool manager detects the installed version dynamically, including after an external Rust toolchain update.
+
+Unlike Biome, Rustfmt is a shared toolchain component. Reinstalling or uninstalling it can affect other projects and applications using the active Rust toolchain.
+
+Rustfmt reinstallation removes the existing component before installing it again. If installation fails, Rustfmt may remain unavailable.
+
+#### Operation confirmation
+
+Reinstallation and uninstallation require explicit confirmation.
+
+The graphical interface displays operation-specific warnings:
+
+- Orange warnings for reinstallation.
+- Red warnings for uninstallation.
+
+Warnings distinguish between Standardizer-managed Biome installations and shared Rustup components.
+
+For non-interactive command-line usage, confirmation can be provided explicitly:
+
+```sh
+standardizer tools reinstall biome --yes
+standardizer tools uninstall biome --yes
+
+standardizer tools reinstall rustfmt --yes
+standardizer tools uninstall rustfmt --yes
+```
+
+The `--yes` option bypasses interactive confirmation but does not suppress operation warnings.
+
+#### Help and version
+
+`standardizer --help` (or `<command> --help`) prints usage, and `standardizer --version` prints the installed version.
 
 ## Configuration
 
-Standardizer supports two optional JSON configuration files located at the
-root of the Git repository:
+Standardizer supports two optional JSON configuration files located at the root of the Git repository:
 
 | File                      | Purpose                          |
 | ------------------------- | -------------------------------- |
@@ -97,15 +161,13 @@ Configuration properties are resolved individually in the following order:
 
 Neither configuration file is required.
 
-Invalid JSON, unknown properties and unsupported values cause the operation
-to fail before applying corrections.
+Invalid JSON, unknown properties and unsupported values cause the operation to fail before applying corrections.
 
 ### Deletion policy
 
 Automatic deletion staging is enabled by default.
 
-To disable it, add the following property to the team or developer
-configuration:
+To disable it, add the following property to the team or developer configuration:
 
 ```json
 {
@@ -113,143 +175,107 @@ configuration:
 }
 ```
 
-When this property is set, Standardizer does not automatically stage
-deletions. Previously staged deletions remain unaffected.
+When this property is set, Standardizer does not automatically stage deletions. Previously staged deletions remain unaffected.
 
-Omit the property to use the default behavior when no higher-priority
-configuration defines it.
+Omit the property to use the default behavior when no higher-priority configuration defines it.
 
 The only supported explicit value is `"ignore"`.
 
 ### Developer configuration protection
 
-The developer configuration is intended to remain local to each developer
-and must not be committed.
+The developer configuration is intended to remain local to each developer and must not be committed.
 
 When running `fix`, Standardizer:
 
-- Adds `/.standardizer/dev.json` to the repository's local Git exclusions
-  in `.git/info/exclude`.
+- Adds `/.standardizer/dev.json` to the repository's local Git exclusions in `.git/info/exclude`.
 - Preserves existing exclusion rules.
-- Removes the developer configuration from the Git index if it is tracked,
-  without deleting the local file.
+- Removes the developer configuration from the Git index if it is tracked, without deleting the local file.
 
 Standardizer does not modify `.gitignore` or rewrite Git history.
 
 The team configuration can be tracked and shared normally.
 
-Running `check` does not modify configuration files, Git exclusions or
-the Git index.
+Running `check` does not modify configuration files, Git exclusions or the Git index.
 
 ## Data
 
-Standardizer embeds the generated binary data from
-`data/routing.bin` and `data/tools.bin`.
+Standardizer embeds binary data defining file routing and tool configuration.
 
-The source representations are stored in `data/routing.ron`
-and `data/tools.ron`.
+These data files are generated from version-controlled RON sources using [`standardizer-generate-data`](https://github.com/BezotCorp/standardizer-generate-data).
 
-Only the RON sources are tracked in Git. Binary data is generated
-locally and during CI/CD.
-
-The data generator is maintained separately in the
-`BezotCorp/standardizer-generate-data` repository.
-Its required version is defined in `scripts/generate-data.sh`.
+The published crate contains the generated binary data and does not require the data generator.
 
 ## Getting started
 
-After cloning the repository, initialize the development environment
-before building or committing changes:
+After cloning the repository, initialize the development environment:
 
 ```sh
-./scripts/bootstrap.sh
+./scripts/local/bootstrap.sh
 ```
 
-The bootstrap script checks development prerequisites, installs
-Standardizer if necessary, installs the required data generator,
-generates the binary data and activates the Git hooks.
+The bootstrap script checks development prerequisites, installs Standardizer if necessary, prepares the test repository tool and activates the Git hooks.
 
 The script can be run again safely.
 
-The pre-commit hook regenerates the binary data before running
-`standardizer fix`.
+The pre-commit hook runs Standardizer to check and fix conformance.
 
-To regenerate the binary data manually during development:
-
-```sh
-./scripts/generate-data.sh
-```
-
-CI/CD uses the same generation script before compilation and
-crate publication.
+The pre-push hook runs the test suite in the native development environment.
 
 ## Building
+
+Build Standardizer using Cargo:
 
 ```sh
 cargo build --locked
 ```
 
-To use the RON routing source directly during development:
-
-```sh
-cargo build --locked --no-default-features --features routing-source
-```
+The development build script automatically generates the binary data files when required. Bash is required for development builds.
 
 ## Testing
 
 Run the test suite:
 
 ```sh
-cargo test --locked
+./scripts/tests/test-integration.sh
 ```
 
-Run Clippy with all targets and features:
+Run Clippy:
 
 ```sh
-cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
 ```
 
-The test suite covers configuration resolution, developer configuration
-protection, Git index preservation, concurrent file modifications and
-automatic deletion staging.
+CI validates production builds on Linux and Windows.
 
-Integration tests use independent temporary Git repositories.
+The integration test suite covers:
 
-## Generated data and package integrity
+- Configuration resolution and validation.
+- Developer configuration protection.
+- Tracked, untracked and partially staged files.
+- Git index and working tree preservation.
+- Automatic deletion staging.
+- Concurrent file and Git index modifications.
+- Concurrent Standardizer executions.
+- Git operations occurring during processing.
+- Git hooks.
+- Formatter availability and failures.
+- Repository integrity.
 
-The RON files are the version-controlled source of truth. Binary data files
-are generated from these sources using the pinned version of
-`standardizer-generate-data`.
+Integration tests use independent temporary Git repositories prepared by [`standardizer-prepare-test-repository`](https://github.com/BezotCorp/standardizer-prepare-test-repository).
 
-Generated binary files are intentionally excluded from Git to prevent binary
-merge conflicts and inconsistencies between source data and generated data.
+Each integration test operates on its own prepared repository and can modify its state to reproduce the required scenario.
 
-The following generated artifacts are included in the published Cargo package:
+Tests do not initialize Git repositories themselves. Repository preparation is delegated to the dedicated preparation tool.
 
-- `data/routing.bin`
-- `data/tools.bin`
+## Package integrity
 
-Cargo does not distinguish intentionally generated package files from
-unexpected working tree changes. Consequently, package verification and
-publication use `--allow-dirty` only after passing an explicit integrity check.
+Cargo may report the published package as dirty because binary data files are generated from version-controlled RON sources and the development-only `build.rs` is removed before packaging.
 
-The shared `scripts/check-package-integrity.sh` script verifies that:
+These intentional changes are part of production preparation. No product source code is modified.
 
-- The Git index and working tree contain no unexpected changes.
-- Both generated artifacts exist, are non-empty regular files, are ignored
-  by Git, and are not tracked.
-- Both generated artifacts are included in the Cargo package.
-- Every other packaged source file is tracked by Git.
-- Cargo-generated package metadata is not present in the source tree.
+Continuous integration builds, tests and verifies the package in this prepared production state, rather than relying on validation of the development environment alone.
 
-Any unexpected change or unauthorized package file aborts publication.
-
-The same integrity validation is used during CI package verification and
-actual crate publication. Cargo may mark the published package as dirty
-because it contains the intentionally generated binary artifacts.
-
-Consumers receive the generated binary data directly in the published crate
-and do not need to install the data generator.
+Integrity checks ensure that only the expected changes and generated artifacts are present during package verification and publication.
 
 ## License
 

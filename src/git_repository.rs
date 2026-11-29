@@ -23,8 +23,14 @@ impl GitRepository {
         }
 
         let mut bytes = output.stdout;
+
         if bytes.last() == Some(&b'\n') {
             bytes.pop();
+
+            #[cfg(windows)]
+            if bytes.last() == Some(&b'\r') {
+                bytes.pop();
+            }
         }
 
         Ok(Self {

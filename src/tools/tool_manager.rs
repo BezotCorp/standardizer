@@ -1,6 +1,6 @@
 use crate::{
     resolved_tool::ResolvedTool,
-    tools::BiomeInstallation,
+    tools::{BiomeInstallation, RustfmtInstallation},
     tools::{ManagedToolState, ToolSource, ToolStatus},
 };
 use standardizer_common::tools::Tool;
@@ -13,11 +13,12 @@ use std::{
 pub(crate) struct ToolManager;
 
 impl ToolManager {
-    pub(crate) const MANAGED_TOOLS: [Tool; 1] = [Tool::Biome];
+    pub(crate) const MANAGED_TOOLS: [Tool; 2] = [Tool::Biome, Tool::Rustfmt];
 
     pub(crate) fn from_name(name: &str) -> Option<Tool> {
         match name {
             "biome" => Some(Tool::Biome),
+            "rustfmt" => Some(Tool::Rustfmt),
             _ => None,
         }
     }
@@ -46,7 +47,10 @@ impl ToolManager {
     ) -> Result<ToolStatus, Box<dyn Error>> {
         let active = Self::resolve(tool, project_root)?;
 
-        let managed_path = Self::managed_path(tool)?;
+        let managed_path = match tool {
+            Tool::Biome => Self::managed_path(tool)?,
+            Tool::Rustfmt => Self::managed_path(tool).unwrap_or_default(),
+        };
 
         let managed_state = if !managed_path.is_file() {
             ManagedToolState::NotInstalled
@@ -62,42 +66,42 @@ impl ToolManager {
     pub(crate) fn install(tool: Tool) -> Result<PathBuf, Box<dyn Error>> {
         match tool {
             Tool::Biome => BiomeInstallation::install(false),
-            Tool::Rustfmt => Err("rustfmt is not a managed external tool".into()),
+            Tool::Rustfmt => RustfmtInstallation::install(),
         }
     }
 
     pub(crate) fn reinstall(tool: Tool) -> Result<PathBuf, Box<dyn Error>> {
         match tool {
             Tool::Biome => BiomeInstallation::install(true),
-            Tool::Rustfmt => Err("rustfmt is not a managed external tool".into()),
+            Tool::Rustfmt => RustfmtInstallation::reinstall(),
         }
     }
 
     pub(crate) fn uninstall(tool: Tool) -> Result<bool, Box<dyn Error>> {
         match tool {
             Tool::Biome => BiomeInstallation::uninstall(),
-            Tool::Rustfmt => Err("rustfmt is not a managed external tool".into()),
+            Tool::Rustfmt => RustfmtInstallation::uninstall(),
         }
     }
 
     fn managed_ready(tool: Tool, path: &Path) -> Result<bool, Box<dyn Error>> {
         match tool {
             Tool::Biome => BiomeInstallation::is_expected_version(path),
-            Tool::Rustfmt => Err("rustfmt is not a managed external tool".into()),
+            Tool::Rustfmt => Ok(RustfmtInstallation::version(path)?.is_some()),
         }
     }
 
     pub(crate) fn managed_path(tool: Tool) -> Result<PathBuf, Box<dyn Error>> {
         match tool {
             Tool::Biome => BiomeInstallation::managed_path(),
-            Tool::Rustfmt => Err("rustfmt is not a managed external tool".into()),
+            Tool::Rustfmt => RustfmtInstallation::managed_path(),
         }
     }
 
     fn version(tool: Tool, path: &Path) -> Result<Option<semver::Version>, Box<dyn Error>> {
         match tool {
             Tool::Biome => BiomeInstallation::version(path),
-            Tool::Rustfmt => Err("rustfmt is not a managed external tool".into()),
+            Tool::Rustfmt => RustfmtInstallation::version(path),
         }
     }
 
@@ -108,7 +112,7 @@ impl ToolManager {
 
                 Ok(version >= &minimum)
             }
-            Tool::Rustfmt => Err("rustfmt is not a managed external tool".into()),
+            Tool::Rustfmt => Ok(true),
         }
     }
 
@@ -118,8 +122,20 @@ impl ToolManager {
     ) -> Result<Vec<(PathBuf, ToolSource)>, Box<dyn Error>> {
         match tool {
             Tool::Biome => Self::biome_candidates(project_root),
-            Tool::Rustfmt => Err("rustfmt is not a managed external tool".into()),
+            Tool::Rustfmt => Ok(Self::rustfmt_candidates()),
         }
+    }
+
+    fn rustfmt_candidates() -> Vec<(PathBuf, ToolSource)> {
+        let names = if cfg!(target_os = "windows") {
+            &["rustfmt.exe"][..]
+        } else {
+            &["rustfmt"][..]
+        };
+
+        Self::find_on_path(names)
+            .map(|path| vec![(path, ToolSource::Path)])
+            .unwrap_or_default()
     }
 
     fn biome_candidates(
