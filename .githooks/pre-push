@@ -4,4 +4,4 @@ set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 
 cd "$root"
-exec ./scripts/test-integration.sh
+exec ./scripts/tests/test-integration.sh

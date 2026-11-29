@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 cd "$ROOT"
 
@@ -32,7 +32,7 @@ if ! command -v standardizer >/dev/null 2>&1; then
   exit 1
 fi
 
-./scripts/test-integration.sh --prepare
+./scripts/tests/test-integration.sh --prepare
 ./.githooks/install
 
 printf 'Development environment ready.\n'

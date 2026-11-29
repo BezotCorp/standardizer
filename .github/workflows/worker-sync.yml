@@ -23,4 +23,4 @@ jobs:
       - name: Sync main into dev
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: ./scripts/sync-main-into-dev.sh
+        run: ./scripts/github/sync-main-into-dev.sh

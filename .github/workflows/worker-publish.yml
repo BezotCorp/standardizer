@@ -34,7 +34,7 @@ jobs:
 
       - name: Build
         shell: bash
-        run: ./scripts/with-production-data.sh cargo build --release --locked --target ${{ matrix.target }}
+        run: ./scripts/release/publication/with-production-data.sh cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package
         shell: bash
@@ -95,4 +95,4 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
           RELEASE_ASSETS_DIR: ${{ runner.temp }}/standardizer-release-artifacts
         shell: bash
-        run: ./scripts/publish-rust-crate.sh standardizer "${{ github.repository }}" --allow-dirty
+        run: ./scripts/release/publication/publish-rust-crate.sh standardizer "${{ github.repository }}" --allow-dirty

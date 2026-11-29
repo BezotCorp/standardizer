@@ -9,11 +9,11 @@ if [[ "$#" -eq 0 ]]; then
   exit 2
 fi
 
-./scripts/check-package-integrity.sh --before-generation
+./scripts/release/publication/check-package-integrity.sh --before-generation
 
 git ls-files --error-unmatch -- build.rs >/dev/null
 
-./scripts/generate-data.sh
+./scripts/data/generate-data.sh
 
 rm -- build.rs
 

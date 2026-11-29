@@ -16,7 +16,7 @@ trap 'rm -rf "$RELEASE_DATA_DIRECTORY"' EXIT
 
 export RELEASE_NOTES_FILE="$RELEASE_DATA_DIRECTORY/notes"
 
-GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main node scripts/prepare-release-version.mjs "$NEW_VERSION"
+GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main node scripts/release/versioning/prepare-release-version.mjs "$NEW_VERSION"
 
 semantic-release-cargo prepare "$NEW_VERSION"
 cargo update --workspace

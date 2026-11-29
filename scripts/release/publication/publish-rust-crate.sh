@@ -12,7 +12,7 @@ shift 2
 RELEASE_VERSION="${RELEASE_VERSION:?RELEASE_VERSION is required}"
 
 DECLARED_VERSION="$(
-  ./scripts/read-crate-version.sh "$CRATE_NAME"
+  ./scripts/release/read-crate-version.sh "$CRATE_NAME"
 )"
 
 if [ "$DECLARED_VERSION" != "$RELEASE_VERSION" ]; then
@@ -22,7 +22,7 @@ fi
 
 set +e
 PUBLICATION_STATE="$(
-  ./scripts/check-rust-publication.sh     "$CRATE_NAME"     "$RELEASE_VERSION"     "$REPOSITORY"
+  ./scripts/release/publication/check-rust-publication.sh     "$CRATE_NAME"     "$RELEASE_VERSION"     "$REPOSITORY"
 )"
 PUBLICATION_STATUS=$?
 set -e
@@ -53,8 +53,8 @@ esac
 if [ "$CRATE_PUBLISHED" = false ]; then
   echo "Publishing $CRATE_NAME $RELEASE_VERSION to crates.io..."
 
-  ./scripts/with-production-data.sh bash -euo pipefail -c '
-    ./scripts/check-package-integrity.sh
+  ./scripts/release/publication/with-production-data.sh bash -euo pipefail -c '
+    ./scripts/release/publication/check-package-integrity.sh
     cargo publish --package "$@"
   ' bash "$CRATE_NAME" --locked "$@"
 else
@@ -79,7 +79,7 @@ if [ "$GITHUB_RELEASE_PUBLISHED" = false ]; then
   fi
 
   RELEASE_NOTES="$(
-    ./scripts/read-changelog-release.sh       CHANGELOG.md       "$RELEASE_VERSION" ||
+    ./scripts/release/publication/read-changelog-release.sh       CHANGELOG.md       "$RELEASE_VERSION" ||
       printf 'Release %s\n' "$RELEASE_VERSION"
   )"
 

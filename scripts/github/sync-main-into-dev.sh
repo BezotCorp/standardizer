@@ -26,9 +26,9 @@ fi
 
 # No open sync PR: any existing $SYNC_BRANCH is stale and is recreated from the
 # current main by create-branch.sh.
-./scripts/create-branch.sh "$SYNC_BRANCH" main
+./scripts/github/create-branch.sh "$SYNC_BRANCH" main
 
-./scripts/open-and-wait-pr-merge.sh \
+./scripts/github/open-and-wait-pr-merge.sh \
   "$SYNC_BRANCH" dev \
   "Sync main into dev" \
   "chore: sync main into dev"

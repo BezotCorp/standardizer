@@ -11,14 +11,14 @@ REPOSITORY="$2"
 OUTPUT_FILE="${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
 
 CURRENT_VERSION="$(
-  ./scripts/read-crate-version.sh "$CRATE_NAME"
+  ./scripts/release/read-crate-version.sh "$CRATE_NAME"
 )"
 
 printf 'current_version=%s\n' "$CURRENT_VERSION" >>"$OUTPUT_FILE"
 
 set +e
 PUBLICATION_OUTPUT="$(
-  ./scripts/check-rust-publication.sh \
+  ./scripts/release/publication/check-rust-publication.sh \
     "$CRATE_NAME" \
     "$CURRENT_VERSION" \
     "$REPOSITORY"

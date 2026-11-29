@@ -135,7 +135,7 @@ The published crate contains the generated binary data and does not require the 
 After cloning the repository, initialize the development environment:
 
 ```sh
-./scripts/bootstrap.sh
+./scripts/local/bootstrap.sh
 ```
 
 The bootstrap script checks development prerequisites, installs Standardizer if necessary, prepares the test repository tool and activates the Git hooks.
@@ -161,7 +161,7 @@ The development build script automatically generates the binary data files when 
 Run the test suite:
 
 ```sh
-./scripts/test-integration.sh
+./scripts/tests/test-integration.sh
 ```
 
 Run Clippy:
