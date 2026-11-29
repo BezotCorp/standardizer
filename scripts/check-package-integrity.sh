@@ -67,7 +67,7 @@ for FILE in Cargo.toml.orig .cargo_vcs_info.json; do
 done
 
 # Inspect the actual package contents, including ignored files.
-PACKAGE_FILES="$(cargo package --list --locked --allow-dirty)"
+PACKAGE_FILES="$(cargo package --list --locked --allow-dirty | tr "\\" "/")"
 
 while IFS= read -r FILE; do
   [[ -n "$FILE" ]] || continue
