@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.0](https://github.com/BezotCorp/standardizer/compare/1.1.0...1.2.0) (2026-11-29)
+
+### Features
+
+* add Rustfmt management and improve formatter management interface ([f7d3ca6](https://github.com/BezotCorp/standardizer/commit/f7d3ca6c6fa4321fe2c3cd1f3a4f5fe4aafdffee))
+
 ## [1.1.0](https://github.com/BezotCorp/standardizer/compare/1.0.1...1.1.0) (2026-11-28)
 
 ### Features
