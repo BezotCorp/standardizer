@@ -6,6 +6,3 @@ mod settings;
 pub(crate) use deletion_policy::DeletionPolicy;
 pub(crate) use developer_configuration::DeveloperConfiguration;
 pub(crate) use repository_configuration::RepositoryConfiguration;
-
-#[cfg(test)]
-mod tests;

@@ -64,4 +64,4 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: ./scripts/check-release-state.sh standardizer "${{ github.repository }}"
+        run: ./scripts/release/check-release-state.sh standardizer "${{ github.repository }}"

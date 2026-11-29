@@ -13,6 +13,6 @@ pub(crate) use tool_biome::{Biome, BiomeInstallation};
 pub(crate) use tool_command::ToolCommand;
 pub(crate) use tool_manager::ToolManager;
 pub(crate) use tool_operation::ToolOperation;
-pub(crate) use tool_rustfmt::Rustfmt;
+pub(crate) use tool_rustfmt::{Rustfmt, RustfmtInstallation};
 pub(crate) use tool_source::ToolSource;
 pub(crate) use tool_status::ToolStatus;

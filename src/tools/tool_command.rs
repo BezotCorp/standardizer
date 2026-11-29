@@ -1,7 +1,11 @@
-use crate::tools::BiomeInstallation;
 use crate::{tools::ToolManager, tools_gui::ToolsGui};
 use standardizer_common::tools::Tool;
-use std::{env, error::Error, ffi::OsString};
+use std::{
+    env,
+    error::Error,
+    ffi::OsString,
+    io::{self, IsTerminal, Write},
+};
 
 pub(crate) struct ToolCommand;
 
@@ -28,12 +32,21 @@ impl ToolCommand {
 
                 let path = ToolManager::install(tool)?;
 
-                println!(
-                    "{} {} installed at {}",
-                    tool.display_name(),
-                    Self::managed_version()?,
-                    path.display(),
-                );
+                println!("{} installed at {}", tool.display_name(), path.display(),);
+
+                Ok(())
+            }
+
+            Some("reinstall") => {
+                let tool = Self::tool(&mut arguments)?;
+
+                if !Self::confirm_removal(tool, true, arguments)? {
+                    return Ok(());
+                }
+
+                let path = ToolManager::reinstall(tool)?;
+
+                println!("{} reinstalled at {}", tool.display_name(), path.display(),);
 
                 Ok(())
             }
@@ -41,7 +54,9 @@ impl ToolCommand {
             Some("uninstall") => {
                 let tool = Self::tool(&mut arguments)?;
 
-                Self::require_no_more(arguments)?;
+                if !Self::confirm_removal(tool, false, arguments)? {
+                    return Ok(());
+                }
 
                 if ToolManager::uninstall(tool)? {
                     println!("{} managed installation removed", tool.display_name(),);
@@ -73,12 +88,14 @@ Usage: standardizer tools [COMMAND]
 Commands:
   ui                 Open the graphical tool manager (default)
   status             Show which tool installations are available and in use
-  install <TOOL>     Install a Standardizer-managed copy of a tool
-  uninstall <TOOL>   Remove the Standardizer-managed copy of a tool
+  install <TOOL>     Install a tool
+  reinstall <TOOL> [--yes]  Reinstall a tool
+  uninstall <TOOL> [--yes]  Remove a tool
   help               Print this help
 
 Tools:
   biome
+  rustfmt
 
 Options:
   -h, --help  Print this help
@@ -132,8 +149,54 @@ Options:
         Ok(())
     }
 
-    fn managed_version() -> Result<semver::Version, Box<dyn Error>> {
-        BiomeInstallation::managed_version()
+    fn confirm_removal(
+        tool: Tool,
+        reinstall: bool,
+        mut arguments: impl Iterator<Item = OsString>,
+    ) -> Result<bool, Box<dyn Error>> {
+        let confirmed = match arguments.next() {
+            None => false,
+            Some(argument) if argument == "--yes" => true,
+            Some(_) => return Err(Self::usage().into()),
+        };
+
+        Self::require_no_more(arguments)?;
+
+        let warning = match (tool, reinstall) {
+            (Tool::Biome, true) => {
+                "La copie de Biome gérée par Standardizer sera remplacée. En cas d’échec, cette installation pourrait devenir indisponible."
+            }
+            (Tool::Biome, false) => {
+                "La copie de Biome gérée par Standardizer sera supprimée. Les installations externes ne seront pas modifiées."
+            }
+            (Tool::Rustfmt, true) => {
+                "Rustfmt sera désinstallé avant d’être réinstallé. En cas d’échec, Rustfmt pourrait rester indisponible pour tous les projets et applications utilisant la chaîne Rust active."
+            }
+            (Tool::Rustfmt, false) => {
+                "Cette désinstallation affectera tous les projets et applications utilisant la chaîne Rust active. Cette opération ne concerne pas uniquement Standardizer."
+            }
+        };
+
+        eprintln!("ATTENTION : {warning}");
+
+        if confirmed {
+            return Ok(true);
+        }
+
+        if !io::stdin().is_terminal() {
+            return Err("Confirmation requise : utilisez --yes".into());
+        }
+
+        print!("Continuer ? [o/N] ");
+        io::stdout().flush()?;
+
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+
+        Ok(matches!(
+            answer.trim().to_ascii_lowercase().as_str(),
+            "y" | "yes" | "o" | "oui",
+        ))
     }
 
     fn tool(arguments: &mut impl Iterator<Item = OsString>) -> Result<Tool, Box<dyn Error>> {
@@ -156,7 +219,7 @@ Options:
     }
 
     fn usage() -> &'static str {
-        "usage: standardizer tools [ui|status|install biome|uninstall biome]\n\n\
+        "usage: standardizer tools [ui|status|install <TOOL>|reinstall <TOOL>|uninstall <TOOL>]\n\n\
          Run 'standardizer tools --help' for more information."
     }
 }

@@ -8,7 +8,14 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+
+    runs-on: ${{ matrix.os }}
 
     steps:
       - name: Checkout repository
@@ -17,35 +24,28 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Setup Node.js
         uses: actions/setup-node@v7.1.0
         with:
           node-version: 26.13.1
 
-      - name: Check source integrity
-        shell: bash
-        run: ./scripts/check-package-integrity.sh --before-generation
+      - name: Install Standardizer
+        run: cargo install standardizer --locked
 
-      - name: Generate data
-        shell: bash
-        run: ./scripts/generate-data.sh
+      - name: Install Biome
+        run: standardizer tools install biome
 
       - name: Standardizer
-        run: cargo run --locked -- check
+        run: standardizer check
 
-      - name: Clippy
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
-
-      - name: Clippy routing source
-        run: cargo clippy --locked --all-targets --no-default-features --features routing-source -- -D warnings
-
-      - name: Test
-        run: cargo test --locked --all-features
-
-      - name: Check package publication
+      - name: Validate production build
         shell: bash
         run: |
-          ./scripts/check-package-integrity.sh
-          cargo publish --dry-run --locked --allow-dirty
+          ./scripts/release/publication/with-production-data.sh bash -euo pipefail -c '
+            cargo clippy --locked --all-targets -- -D warnings
+            ./scripts/tests/test-integration.sh
+            ./scripts/release/publication/check-package-integrity.sh
+            cargo publish --dry-run --locked --allow-dirty
+          '

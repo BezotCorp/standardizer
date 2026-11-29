@@ -1,0 +1,144 @@
+#![cfg(unix)]
+
+use std::{env, error::Error, fs, path::PathBuf, process::Command};
+
+#[test]
+fn concurrent_permission_change() -> Result<(), Box<dyn Error>> {
+    let mut preparation = Command::new("standardizer-prepare-test-repository");
+
+    for (key, _) in env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            preparation.env_remove(key);
+        }
+    }
+
+    let preparation = preparation.arg("tracked").output()?;
+
+    assert!(
+        preparation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preparation.stderr)
+    );
+
+    let root = PathBuf::from(String::from_utf8(preparation.stdout)?.trim());
+
+    assert_eq!(
+        root.canonicalize()?.parent(),
+        Some(env::temp_dir().canonicalize()?.as_path())
+    );
+
+    assert!(
+        root.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("standardizer-test-"))
+    );
+
+    assert!(root.join(".git").is_dir());
+
+    let result = std::panic::catch_unwind(|| -> Result<(), Box<dyn Error>> {
+        let command = |executable: &str| {
+            let mut command = Command::new(executable);
+            command.current_dir(&root);
+
+            for (key, _) in env::vars_os() {
+                if key.to_string_lossy().starts_with("GIT_") {
+                    command.env_remove(key);
+                }
+            }
+
+            command.env("GIT_CONFIG_NOSYSTEM", "1");
+            command.env("GIT_CONFIG_GLOBAL", root.join(".git/test-global-config"));
+            command.env("LC_ALL", "C");
+
+            command
+        };
+
+        let git = |args: &[&str]| -> Result<Vec<u8>, Box<dyn Error>> {
+            let output = command("git").args(args).output()?;
+
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+
+            Ok(output.stdout)
+        };
+
+        git(&["commit", "-m", "Prepare integration scenario"])?;
+
+        let head = git(&["rev-parse", "HEAD"])?;
+
+        let mut standardizer = command(env!("CARGO_BIN_EXE_standardizer"))
+            .arg("fix")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+
+        let active = standardizer.try_wait()?.is_none();
+
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = root.join("example.rs");
+
+        let permissions = fs::metadata(&path)?.permissions();
+        let mode = permissions.mode() | 0o111;
+
+        let changed = fs::set_permissions(&path, fs::Permissions::from_mode(mode));
+
+        let output = standardizer.wait_with_output()?;
+
+        assert!(active, "Standardizer finished before intervention");
+
+        println!("Standardizer status: {}", output.status);
+        println!("{}", String::from_utf8_lossy(&output.stdout));
+        println!("{}", String::from_utf8_lossy(&output.stderr));
+
+        git(&["fsck", "--full"])?;
+
+        assert!(!root.join(".git/index.lock").exists());
+
+        changed?;
+
+        assert_eq!(
+            fs::metadata(&path)?.permissions().mode() & 0o777,
+            mode & 0o777
+        );
+
+        let entry = git(&["ls-files", "--stage", "--", "example.rs"])?;
+
+        assert!(
+            entry.starts_with(b"100644 "),
+            "Developer executable mode was staged without authorization"
+        );
+
+        assert_eq!(git(&["rev-parse", "HEAD"])?, head);
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+
+            assert!(
+                stderr.contains("index.lock") && stderr.contains("File exists"),
+                "Unexpected Standardizer failure: {stderr}"
+            );
+        }
+
+        Ok(())
+    });
+
+    let cleanup = fs::remove_dir_all(&root);
+
+    match result {
+        Ok(result) => {
+            cleanup?;
+            result
+        }
+        Err(payload) => {
+            if let Err(error) = cleanup {
+                eprintln!("Repository cleanup failed: {error}");
+            }
+
+            std::panic::resume_unwind(payload)
+        }
+    }
+}

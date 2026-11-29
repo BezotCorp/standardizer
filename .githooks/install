@@ -20,6 +20,12 @@ repo_dir=$(dirname -- "$hooks_dir")
 [ -x "$hooks_dir/pre-commit" ] ||
     fail "Hook pre-commit non exécutable."
 
+[ -f "$hooks_dir/pre-push" ] ||
+    fail "Hook pre-push introuvable."
+
+[ -x "$hooks_dir/pre-push" ] ||
+    fail "Hook pre-push non exécutable."
+
 git_root=$(git -C "$repo_dir" rev-parse --show-toplevel 2>/dev/null) ||
     fail "Aucun dépôt Git trouvé."
 
