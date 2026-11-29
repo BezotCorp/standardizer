@@ -54,7 +54,7 @@ if [ "$CRATE_PUBLISHED" = false ]; then
 
   ./scripts/check-package-integrity.sh
 
-  cargo publish --package "$CRATE_NAME" --locked --allow-dirty
+  cargo publish --package "$CRATE_NAME" --locked --allow-dirty --no-default-features --features bin
 else
   echo "$CRATE_NAME $RELEASE_VERSION is already published on crates.io."
 fi

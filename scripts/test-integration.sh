@@ -26,6 +26,10 @@ if [ "${1:-}" = "--prepare" ]; then
   exit 0
 fi
 
+if command -v cygpath >/dev/null 2>&1; then
+  PREPARER="$(cygpath -w "$PREPARER")"
+fi
+
 export STANDARDIZER_TEST_PREPARER="$PREPARER"
 
-exec cargo test --locked --all-features "$@"
+exec cargo test --locked "$@"

@@ -13,6 +13,4 @@ root=$(git rev-parse --show-toplevel) || {
 }
 
 cd "$root"
-./scripts/generate-data.sh
 standardizer fix
-exec ./scripts/test-integration.sh

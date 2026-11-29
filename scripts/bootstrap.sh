@@ -32,7 +32,6 @@ if ! command -v standardizer >/dev/null 2>&1; then
   exit 1
 fi
 
-./scripts/generate-data.sh
 ./scripts/test-integration.sh --prepare
 ./.githooks/install
 

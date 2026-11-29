@@ -150,7 +150,7 @@ impl TestRepository {
 
         if !output.status.success() {
             return Err(format!(
-                "standardizer {intent} failed:\\n{}\\n{}",
+                "standardizer {intent} failed:\n{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr),
             )

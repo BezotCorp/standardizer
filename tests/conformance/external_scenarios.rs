@@ -73,7 +73,11 @@ fn unresolved_conflicts_are_preserved() -> Result<(), Box<dyn Error>> {
     let index = repository.git(&["ls-files", "--unmerged"])?;
     let source = repository.read("example.rs")?;
 
-    let _ = repository.run_real("fix");
+    let error = repository
+        .run_real("fix")
+        .expect_err("unresolved conflicts must prevent formatting");
+
+    assert!(error.to_string().contains("unresolved Git conflicts"));
 
     assert_eq!(repository.git(&["ls-files", "--unmerged"])?, index);
     assert_eq!(repository.read("example.rs")?, source);

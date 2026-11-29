@@ -18,14 +18,12 @@ include = [
 ]
 
 [features]
-default = ["embedded-routing", "embedded-tools"]
-routing-source = [
+default = ["ron"]
+ron = [
   "standardizer-common/source",
-  "embedded-tools",
+  "standardizer-common/encode",
 ]
-tools-source = ["standardizer-common/source"]
-embedded-routing = []
-embedded-tools = []
+bin = []
 
 [dependencies]
 semver = "1"

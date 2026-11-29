@@ -37,7 +37,7 @@ jobs:
         run: ./scripts/generate-data.sh
 
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: cargo build --release --locked --no-default-features --features bin --target ${{ matrix.target }}
 
       - name: Package
         shell: bash

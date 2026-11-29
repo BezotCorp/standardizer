@@ -1,3 +1,9 @@
+#[cfg(all(feature = "ron", feature = "bin"))]
+compile_error!("features ron and bin are mutually exclusive");
+
+#[cfg(not(any(feature = "ron", feature = "bin")))]
+compile_error!("enable either the ron or bin feature");
+
 mod cargo_metadata;
 mod configuration;
 mod git_repository;
