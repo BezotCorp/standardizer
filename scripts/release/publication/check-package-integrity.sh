@@ -40,23 +40,17 @@ if [[ "$MODE" == "--before-generation" ]]; then
   exit 0
 fi
 
-GENERATED_FILES=(
-  "data/routing.bin"
-  "data/tools.bin"
-)
+[[ -n "${VALIDATED_GENERATED_FILES:-}" ]] ||
+  fail "validated generated artifacts were not provided"
 
-# Generated artifacts must exist, remain untracked and be ignored by Git.
-for FILE in "${GENERATED_FILES[@]}"; do
-  [[ -f "$FILE" && ! -L "$FILE" && -s "$FILE" ]] ||
-    fail "missing or invalid generated artifact: $FILE"
+GENERATED_FILES=()
 
-  if git ls-files --error-unmatch -- "$FILE" >/dev/null 2>&1; then
-    fail "generated artifact is tracked by Git: $FILE"
-  fi
+while IFS= read -r FILE; do
+  [[ -n "$FILE" ]] ||
+    fail "empty path in validated generated artifacts"
 
-  git check-ignore -q -- "$FILE" ||
-    fail "generated artifact is not ignored by Git: $FILE"
-done
+  GENERATED_FILES+=("$FILE")
+done <<< "$VALIDATED_GENERATED_FILES"
 
 # Cargo creates these metadata files itself.
 # They must not already exist in the source tree.

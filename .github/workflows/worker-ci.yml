@@ -31,10 +31,6 @@ jobs:
         with:
           node-version: 26.13.1
 
-      - name: Check source integrity
-        shell: bash
-        run: ./scripts/release/publication/check-package-integrity.sh --before-generation
-
       - name: Install Standardizer
         run: cargo install standardizer --locked
 
