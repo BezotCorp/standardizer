@@ -28,7 +28,10 @@ COMMIT_MESSAGE_FILE="$RELEASE_DATA_DIRECTORY/commit-message"
   cat "$RELEASE_NOTES_FILE"
 } >"$COMMIT_MESSAGE_FILE"
 
-git add   Cargo.toml   Cargo.lock   CHANGELOG.md
+git add Cargo.toml Cargo.lock CHANGELOG.md
+
+standardizer fix
+standardizer check
 
 git commit --file "$COMMIT_MESSAGE_FILE"
 
