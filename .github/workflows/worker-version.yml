@@ -48,6 +48,14 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Install Standardizer
+        run: cargo install standardizer --locked
+
+      - name: Install Biome
+        run: standardizer tools install biome
 
       - name: Install semantic-release-cargo
         env:

@@ -1,4 +1,11 @@
-use std::{env, error::Error, fs, path::PathBuf, process::Command};
+use std::{
+    env,
+    error::Error,
+    fs,
+    path::PathBuf,
+    process::{Command, Stdio},
+    thread,
+};
 
 #[test]
 fn simultaneous_check_and_fix() -> Result<(), Box<dyn Error>> {
@@ -73,18 +80,25 @@ fn simultaneous_check_and_fix() -> Result<(), Box<dyn Error>> {
 
         let head = git(&["rev-parse", "HEAD"])?;
 
-        let mut checker = command(env!("CARGO_BIN_EXE_standardizer"))
+        let checker = command(env!("CARGO_BIN_EXE_standardizer"))
             .arg("check")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()?;
+
+        let checker = thread::spawn(move || checker.wait_with_output());
 
         let correction = fix();
 
-        let check_status = checker.wait()?;
+        let check = checker.join().expect("Checker thread panicked")?;
         let correction = correction?;
 
         assert!(
-            check_status.success() || check_status.code() == Some(1),
-            "Unexpected check termination: {check_status}"
+            check.status.success() || check.status.code() == Some(1),
+            "Unexpected check termination: {}\nstdout:\n{}\nstderr:\n{}",
+            check.status,
+            String::from_utf8_lossy(&check.stdout),
+            String::from_utf8_lossy(&check.stderr)
         );
 
         assert!(
