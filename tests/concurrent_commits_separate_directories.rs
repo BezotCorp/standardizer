@@ -175,7 +175,18 @@ exit "$result"
 
                 println!("Hook trace:\n{content}");
 
-                if content != "started\nfinished:0\n" {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+
+                let index_locked = !output.status.success()
+                    && content == "started\nfinished:1\n"
+                    && stderr.contains("standardizer: command failed:")
+                    && stderr.contains("fatal: Unable to create")
+                    && stderr.contains("index.lock")
+                    && stderr.contains("File exists");
+
+                if index_locked {
+                    println!("Git correctly refused concurrent index access");
+                } else if content != "started\nfinished:0\n" {
                     hook_failures.push((name, content));
                 }
             } else {

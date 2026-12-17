@@ -40,6 +40,20 @@ Files without unstaged modifications remain eligible for processing, including f
 
 Standardizer verifies file and index consistency before formatting and before staging corrections. These checks reduce the risk of including unrelated changes but do not provide atomic protection against concurrent modifications.
 
+Concurrent `fix` operations in the same Git worktree are serialized using a
+native file lock stored in the worktree's Git metadata directory. A waiting
+instance analyzes the current repository state after acquiring the lock.
+
+Independent Git worktrees can be processed concurrently.
+
+Temporary Git index lock conflicts during staging are retried for up to ten
+seconds, with file and index revalidation before each attempt. Standardizer
+never removes Git's index lock.
+
+This synchronization does not provide atomic protection against external
+applications modifying files, or against formatter processes that survive
+the interruption of Standardizer.
+
 ### Automatic deletion staging
 
 By default, `fix` automatically stages unstaged deletions when they are the only remaining unstaged changes in the repository.
