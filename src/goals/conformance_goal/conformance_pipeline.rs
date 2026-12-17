@@ -27,10 +27,8 @@ impl ConformancePipeline {
         let expected = Conformance::execute(&repository, &files, intent)?;
         repository.stage_changed(&files, &expected, intent)?;
 
-        if intent == crate::goals::ConformanceIntent::FixConformance
-            && configuration.deletion() == crate::configuration::DeletionPolicy::Automatic
-        {
-            repository.stage_deletions()?;
+        if intent == ConformanceIntent::FixConformance {
+            repository.stage_deletions(configuration.automatic_deletions())?;
         }
 
         Ok(())

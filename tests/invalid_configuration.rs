@@ -51,6 +51,16 @@ fn developer_rejects_invalid_configuration_before_corrections() -> Result<(), Bo
             command
         };
 
+        fs::write(
+            root.join(".standardizer/team.json"),
+            r#"{"versioning":{"automatic_deletions":"invalid"}}"#,
+        )?;
+
+        let staged = command("git")
+            .args(["add", "--", ".standardizer/team.json"])
+            .output()?;
+        assert!(staged.status.success());
+
         let index_before = command("git")
             .args(["ls-files", "--stage", "-z"])
             .output()?;

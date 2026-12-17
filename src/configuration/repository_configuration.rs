@@ -2,22 +2,27 @@ use crate::configuration::{DeletionPolicy, DeveloperConfiguration, settings::Set
 use std::{error::Error, path::Path};
 
 pub(crate) struct RepositoryConfiguration {
-    settings: Settings,
+    sources: Vec<Settings>,
 }
 
 impl RepositoryConfiguration {
     const TEAM_PATH: &str = ".standardizer/team.json";
 
     pub(crate) fn load(root: &Path) -> Result<Self, Box<dyn Error>> {
-        let team = Settings::load(&root.join(Self::TEAM_PATH))?;
-        let developer = Settings::load(&root.join(DeveloperConfiguration::PATH))?;
+        let sources = [Self::TEAM_PATH, DeveloperConfiguration::PATH]
+            .into_iter()
+            .map(|path| Settings::load(&root.join(path)))
+            .collect::<Result<Vec<_>, _>>()?;
 
-        Ok(Self {
-            settings: team.merge(developer),
-        })
+        Ok(Self { sources })
     }
 
-    pub(crate) fn deletion(&self) -> DeletionPolicy {
-        self.settings.deletion()
+    fn resolve<T>(&self, property: impl FnMut(&Settings) -> Option<T>) -> Option<T> {
+        self.sources.iter().find_map(property)
+    }
+
+    pub(crate) fn automatic_deletions(&self) -> DeletionPolicy {
+        self.resolve(|settings| settings.versioning().automatic_deletions())
+            .unwrap_or_default()
     }
 }

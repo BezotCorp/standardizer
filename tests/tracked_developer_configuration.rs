@@ -54,6 +54,15 @@ fn developer_protects_tracked_personal_configuration() -> Result<(), Box<dyn Err
         };
 
         let path = root.join(".standardizer/dev.json");
+        fs::write(&path, r#"{"versioning":{"automatic_deletions":"never"}}"#)?;
+        let staged = command("git")
+            .args(["add", "--force", "--", ".standardizer/dev.json"])
+            .output()?;
+        assert!(
+            staged.status.success(),
+            "{}",
+            String::from_utf8_lossy(&staged.stderr)
+        );
         let before = fs::read(&path)?;
 
         let tracked_before = command("git")

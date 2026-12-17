@@ -1,4 +1,4 @@
-use crate::{goals::ConformanceIntent, tracked_file::TrackedFile};
+use crate::{configuration::DeletionPolicy, goals::ConformanceIntent, tracked_file::TrackedFile};
 use std::{
     collections::BTreeMap,
     error::Error,
@@ -338,7 +338,12 @@ impl GitRepository {
         Ok(Some(self.hash(file.path())?))
     }
 
-    fn pending_deletions(&self) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    fn pending_deletions(&self, policy: DeletionPolicy) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+        if policy == DeletionPolicy::Never {
+            return Ok(Vec::new());
+        }
+
+        let isolated = policy == DeletionPolicy::OnlyDeletionsRemaining;
         let output = Self::output(self.git().args([
             "status",
             "--porcelain=v1",
@@ -362,8 +367,16 @@ impl GitRepository {
             let index = record[0];
             let worktree = record[1];
 
-            if index == b'?' || index == b'U' || worktree == b'U' {
+            if index == b'U' || worktree == b'U' {
                 return Ok(Vec::new());
+            }
+
+            if index == b'?' {
+                if isolated {
+                    return Ok(Vec::new());
+                }
+
+                continue;
             }
 
             if matches!((index, worktree), (b'A', b'A') | (b'D', b'D')) {
@@ -375,15 +388,16 @@ impl GitRepository {
                 b'D' => {
                     deletions.push(PathBuf::from(Self::os_string(record[3..].to_vec())?));
                 }
-                _ => return Ok(Vec::new()),
+                _ if isolated => return Ok(Vec::new()),
+                _ => {}
             }
         }
 
         Ok(deletions)
     }
 
-    pub(crate) fn stage_deletions(&self) -> Result<(), Box<dyn Error>> {
-        let deletions = self.pending_deletions()?;
+    pub(crate) fn stage_deletions(&self, policy: DeletionPolicy) -> Result<(), Box<dyn Error>> {
+        let deletions = self.pending_deletions(policy)?;
 
         if deletions.is_empty() {
             return Ok(());
@@ -396,7 +410,7 @@ impl GitRepository {
         )?;
 
         let staged = Self::update_index(|| {
-            if self.pending_deletions()? != deletions {
+            if self.pending_deletions(policy)? != deletions {
                 return Ok(None);
             }
 

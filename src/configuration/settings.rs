@@ -1,10 +1,10 @@
-use crate::configuration::DeletionPolicy;
+use crate::configuration::versioning_settings::VersioningSettings;
 use serde_json::Value;
 use std::{error::Error, fs, io::ErrorKind, path::Path};
 
 #[derive(Debug, Default)]
 pub(in crate::configuration) struct Settings {
-    deletion: Option<DeletionPolicy>,
+    versioning: VersioningSettings,
 }
 
 impl Settings {
@@ -28,31 +28,20 @@ impl Settings {
             .ok_or("configuration must be a JSON object")?;
 
         for key in object.keys() {
-            if key != "deletion" {
+            if key != "versioning" {
                 return Err(format!("unknown configuration property '{key}'").into());
             }
         }
 
-        let deletion = match object.get("deletion") {
-            None => None,
-            Some(Value::String(value)) if value == "ignore" => Some(DeletionPolicy::Ignore),
-            Some(value) => {
-                return Err(
-                    format!("invalid value {value} for 'deletion': expected \"ignore\"").into(),
-                );
-            }
+        let versioning = match object.get("versioning") {
+            Some(value) => VersioningSettings::parse(value)?,
+            None => VersioningSettings::default(),
         };
 
-        Ok(Self { deletion })
+        Ok(Self { versioning })
     }
 
-    pub(in crate::configuration) fn merge(self, fallback: Self) -> Self {
-        Self {
-            deletion: self.deletion.or(fallback.deletion),
-        }
-    }
-
-    pub(in crate::configuration) fn deletion(&self) -> DeletionPolicy {
-        self.deletion.unwrap_or_default()
+    pub(in crate::configuration) fn versioning(&self) -> &VersioningSettings {
+        &self.versioning
     }
 }

@@ -54,6 +54,15 @@ fn developer_checks_without_untracking_personal_configuration() -> Result<(), Bo
         };
 
         let path = root.join(".standardizer/dev.json");
+        fs::write(&path, r#"{"versioning":{"automatic_deletions":"never"}}"#)?;
+        let staged = command("git")
+            .args(["add", "--force", "--", ".standardizer/dev.json"])
+            .output()?;
+        assert!(
+            staged.status.success(),
+            "{}",
+            String::from_utf8_lossy(&staged.stderr)
+        );
         let before = fs::read(&path)?;
 
         let index_before = command("git")

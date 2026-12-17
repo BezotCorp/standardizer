@@ -52,6 +52,18 @@ fn developer_respects_team_deletion_policy() -> Result<(), Box<dyn Error>> {
         };
 
         let configuration = root.join(".standardizer/team.json");
+        fs::write(
+            &configuration,
+            r#"{"versioning":{"automatic_deletions":"never"}}"#,
+        )?;
+        let staged = command("git")
+            .args(["add", "--force", "--", ".standardizer/team.json"])
+            .output()?;
+        assert!(
+            staged.status.success(),
+            "{}",
+            String::from_utf8_lossy(&staged.stderr)
+        );
         let configuration_before = fs::read(&configuration)?;
 
         let commit = command("git")
@@ -127,7 +139,7 @@ fn developer_respects_team_deletion_policy() -> Result<(), Box<dyn Error>> {
         let after: serde_json::Value = serde_json::from_slice(&configuration_after)?;
 
         assert_eq!(after, before);
-        assert_eq!(after["deletion"], "ignore");
+        assert_eq!(after["versioning"]["automatic_deletions"], "never");
 
         let head_after = command("git").args(["rev-parse", "HEAD"]).output()?;
 

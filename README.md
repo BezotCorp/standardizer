@@ -56,18 +56,18 @@ the interruption of Standardizer.
 
 ### Automatic deletion staging
 
-By default, `fix` automatically stages unstaged deletions when they are the only remaining unstaged changes in the repository.
+By default, `fix` automatically stages unstaged deletions when they are the only remaining unstaged changes in the repository. This behavior can be configured through `versioning.automatic_deletions`.
 
-If any unstaged modification or non-ignored untracked file remains, Standardizer does not automatically stage any deletion.
+With the default policy, if any unstaged modification or non-ignored untracked file remains, Standardizer does not automatically stage any deletion.
 
 This policy also applies to deletions occurring during execution.
 
-| Remaining unstaged changes    | Automatic deletion staging |
-| ----------------------------- | -------------------------- |
-| Deletions only                | Enabled                    |
-| Deletions and modifications   | Disabled                   |
-| Deletions and untracked files | Disabled                   |
-| No deletions                  | Nothing to stage           |
+| Remaining unstaged changes    | Default deletion staging |
+| ----------------------------- | ------------------------ |
+| Deletions only                | Enabled                  |
+| Deletions and modifications   | Disabled                 |
+| Deletions and untracked files | Disabled                 |
+| No deletions                  | Nothing to stage         |
 
 Previously staged deletions are preserved.
 
@@ -173,27 +173,43 @@ Configuration properties are resolved individually in the following order:
 2. Developer configuration.
 3. Default values.
 
-Neither configuration file is required.
+Neither configuration file is required. All configuration properties are optional.
+
+An empty configuration object is valid. Properties that are not declared use their native configuration or default behavior, as applicable.
 
 Invalid JSON, unknown properties and unsupported values cause the operation to fail before applying corrections.
 
-### Deletion policy
+### Versioning
 
-Automatic deletion staging is enabled by default.
-
-To disable it, add the following property to the team or developer configuration:
+Versioning conventions are optional and are grouped under the `versioning` property.
 
 ```json
 {
-  "deletion": "ignore"
+  "versioning": {
+    "automatic_deletions": "only_deletions_remaining"
+  }
 }
 ```
 
-When this property is set, Standardizer does not automatically stage deletions. Previously staged deletions remain unaffected.
+The `automatic_deletions` property supports the following values:
 
-Omit the property to use the default behavior when no higher-priority configuration defines it.
+| Value                      | Behavior                                                                                                   |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `never`                    | Never automatically stage deletions.                                                                       |
+| `only_deletions_remaining` | Stage deletions only when no other unstaged changes or non-ignored untracked files remain.                 |
+| `always`                   | Stage eligible deletions even when unrelated unstaged modifications or non-ignored untracked files remain. |
 
-The only supported explicit value is `"ignore"`.
+The default is `only_deletions_remaining`.
+
+All policies preserve previously staged deletions and retain the existing repository safety checks.
+
+The `always` policy does not stage unrelated modifications or untracked files. A successful correction may therefore leave the working tree dirty.
+
+The `never` policy does not prevent developers from staging deletions manually.
+
+Properties are resolved independently across configuration sources. An empty `versioning` object does not override properties defined by a lower-priority source.
+
+The former root-level `deletion` property is no longer supported.
 
 ### Developer configuration protection
 
