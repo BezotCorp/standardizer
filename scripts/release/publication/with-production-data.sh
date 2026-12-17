@@ -42,16 +42,14 @@ for FILE in "${GENERATED_FILES[@]}"; do
   IGNORED=false
   VALID=false
 
-  if METADATA="$(stat -c '%f %s' -- "$FILE" 2>/dev/null)"; then
-    read -r FILE_MODE FILE_SIZE <<< "$METADATA"
-
+  if [[ -e "$FILE" || -L "$FILE" ]]; then
     EXISTS=true
 
-    if (( (16#$FILE_MODE & 0170000) == 0100000 )); then
+    if [[ -f "$FILE" && ! -L "$FILE" ]]; then
       REGULAR=true
     fi
 
-    if (( FILE_SIZE > 0 )); then
+    if [[ -s "$FILE" ]]; then
       NON_EMPTY=true
     fi
   fi
