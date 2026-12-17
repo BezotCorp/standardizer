@@ -1,4 +1,11 @@
-use crate::{configuration::DeletionPolicy, goals::ConformanceIntent, tracked_file::TrackedFile};
+use crate::{
+    configuration::DeletionPolicy,
+    goals::ConformanceIntent,
+    project_file::{
+        File as ProjectFileData, FileLocation, GitFileMode, GitIndexEntry, GitObjectId,
+        GitVersioning, ProjectFile, Versioning, VersioningStatus,
+    },
+};
 use std::{
     collections::BTreeMap,
     error::Error,
@@ -158,19 +165,25 @@ impl GitRepository {
         Ok(OsString::from(String::from_utf8(bytes)?))
     }
 
-    fn hash(&self, path: &Path) -> Result<OsString, Box<dyn Error>> {
+    fn hash(&self, path: &Path) -> Result<GitObjectId, Box<dyn Error>> {
         let mut bytes = Self::output(self.git().arg("hash-object").arg("--").arg(path))?;
 
         if bytes.last() == Some(&b'\n') {
             bytes.pop();
         }
 
-        Self::os_string(bytes)
+        Ok(GitObjectId::new(Self::os_string(bytes)?))
     }
 
-    pub(crate) fn candidates(&self) -> Result<Vec<TrackedFile>, Box<dyn Error>> {
-        let entries = Self::output(self.git().args(["ls-files", "--stage", "-z"]))?;
+    fn project_file(&self, path: PathBuf, versioning: GitVersioning) -> ProjectFile {
+        ProjectFile::new(
+            self.root.clone(),
+            ProjectFileData::new(FileLocation::Local(path), Some(Versioning::Git(versioning))),
+        )
+    }
 
+    fn index_files(&self) -> Result<Vec<ProjectFile>, Box<dyn Error>> {
+        let entries = Self::output(self.git().args(["ls-files", "--stage", "-z"]))?;
         let mut files = Vec::new();
 
         for record in entries
@@ -186,20 +199,48 @@ impl GitRepository {
             let mut fields = metadata.split(' ');
 
             let mode = fields.next().ok_or("missing Git mode")?;
-            let blob = OsString::from(fields.next().ok_or("missing Git blob")?);
+            let object_id = GitObjectId::new(OsString::from(
+                fields.next().ok_or("missing Git object ID")?,
+            ));
             let stage = fields.next().ok_or("missing Git stage")?;
 
             if stage != "0" {
                 return Err("unresolved Git conflicts".into());
             }
 
-            if !matches!(mode, "100644" | "100755") {
+            let mode = GitFileMode::parse(mode).ok_or("unsupported Git file mode")?;
+            let path = PathBuf::from(Self::os_string(record[tab + 1..].to_vec())?);
+
+            files.push(self.project_file(
+                path,
+                GitVersioning::tracked(GitIndexEntry::new(object_id, mode)),
+            ));
+        }
+
+        Ok(files)
+    }
+
+    fn untracked_file(&self, path: PathBuf, ignored: bool) -> ProjectFile {
+        self.project_file(path, GitVersioning::untracked(ignored))
+    }
+
+    pub(crate) fn candidates(&self) -> Result<Vec<ProjectFile>, Box<dyn Error>> {
+        let mut files = Vec::new();
+
+        for file in self.index_files()? {
+            if file.versioning_status() != Some(VersioningStatus::Tracked) {
                 continue;
             }
 
-            let path = PathBuf::from(Self::os_string(record[tab + 1..].to_vec())?);
+            let Some(entry) = file.git_index_entry() else {
+                continue;
+            };
 
-            let Ok(metadata) = fs::symlink_metadata(self.root.join(&path)) else {
+            if !entry.mode().is_regular() {
+                continue;
+            }
+
+            let Ok(metadata) = fs::symlink_metadata(file.absolute_path()) else {
                 continue;
             };
 
@@ -207,13 +248,7 @@ impl GitRepository {
                 continue;
             }
 
-            if self.hash(&path)? != blob {
-                continue;
-            }
-
-            let file = TrackedFile::new(path, blob, mode.to_owned());
-
-            if self.matches(&file, file.blob())? {
+            if self.matches(&file, entry.object_id())? {
                 files.push(file);
             }
         }
@@ -221,7 +256,17 @@ impl GitRepository {
         Ok(files)
     }
 
-    fn index_matches(&self, file: &TrackedFile) -> Result<bool, Box<dyn Error>> {
+    fn index_matches(&self, file: &ProjectFile) -> Result<bool, Box<dyn Error>> {
+        if file.project_path() != self.root()
+            || file.versioning_status() != Some(VersioningStatus::Tracked)
+        {
+            return Ok(false);
+        }
+
+        let Some(entry) = file.git_index_entry() else {
+            return Ok(false);
+        };
+
         let entries = Self::output(
             self.git()
                 .args(["ls-files", "--stage", "-z", "--"])
@@ -251,14 +296,22 @@ impl GitRepository {
         let blob = fields.next();
         let stage = fields.next();
 
-        Ok(mode == Some(file.mode())
-            && blob.map(OsString::from).as_ref() == Some(file.blob())
+        Ok(mode == Some(entry.mode().as_str())
+            && blob.map(OsString::from).map(GitObjectId::new).as_ref() == Some(entry.object_id())
             && stage == Some("0")
             && Self::os_string(record[tab + 1..].to_vec())? == file.path())
     }
 
-    fn regular_file_matches(&self, file: &TrackedFile) -> Result<bool, Box<dyn Error>> {
-        let absolute = self.root.join(file.path());
+    fn regular_file_matches(&self, file: &ProjectFile) -> Result<bool, Box<dyn Error>> {
+        let Some(entry) = file.git_index_entry() else {
+            return Ok(false);
+        };
+
+        if !entry.mode().is_regular() {
+            return Ok(false);
+        }
+
+        let absolute = file.absolute_path();
 
         let metadata = match fs::symlink_metadata(&absolute) {
             Ok(metadata) => metadata,
@@ -315,13 +368,15 @@ impl GitRepository {
             .ok_or("invalid Git diff header")?
             .split_whitespace();
 
-        Ok(fields.next() == Some(file.mode()) && fields.next() == Some(file.mode()))
+        let mode = entry.mode().as_str();
+
+        Ok(fields.next() == Some(mode) && fields.next() == Some(mode))
     }
 
     pub(crate) fn matches(
         &self,
-        file: &TrackedFile,
-        expected: &OsString,
+        file: &ProjectFile,
+        expected: &GitObjectId,
     ) -> Result<bool, Box<dyn Error>> {
         if !self.index_matches(file)? || !self.regular_file_matches(file)? {
             return Ok(false);
@@ -330,7 +385,10 @@ impl GitRepository {
         Ok(self.hash(file.path())? == *expected)
     }
 
-    pub(crate) fn capture(&self, file: &TrackedFile) -> Result<Option<OsString>, Box<dyn Error>> {
+    pub(crate) fn capture(
+        &self,
+        file: &ProjectFile,
+    ) -> Result<Option<GitObjectId>, Box<dyn Error>> {
         if !self.index_matches(file)? || !self.regular_file_matches(file)? {
             return Ok(None);
         }
@@ -371,8 +429,11 @@ impl GitRepository {
                 return Ok(Vec::new());
             }
 
-            if index == b'?' {
-                if isolated {
+            if matches!((index, worktree), (b'?', b'?') | (b'!', b'!')) {
+                let path = PathBuf::from(Self::os_string(record[3..].to_vec())?);
+                let file = self.untracked_file(path, index == b'!');
+
+                if isolated && file.versioning_status() == Some(VersioningStatus::Untracked) {
                     return Ok(Vec::new());
                 }
 
@@ -457,8 +518,8 @@ impl GitRepository {
 
     pub(crate) fn stage_changed(
         &self,
-        files: &[TrackedFile],
-        expected: &BTreeMap<PathBuf, OsString>,
+        files: &[ProjectFile],
+        expected: &BTreeMap<PathBuf, GitObjectId>,
         intent: ConformanceIntent,
     ) -> Result<(), Box<dyn Error>> {
         if intent != ConformanceIntent::FixConformance {
@@ -470,7 +531,11 @@ impl GitRepository {
                 continue;
             };
 
-            if blob == file.blob() {
+            let Some(entry) = file.git_index_entry() else {
+                continue;
+            };
+
+            if blob == entry.object_id() {
                 continue;
             }
 

@@ -1,15 +1,14 @@
 use crate::{
     git_repository::GitRepository,
     goals::ConformanceIntent,
+    project_file::{GitObjectId, ProjectFile, VersioningStatus},
     routing,
     tools::{Biome, Rustfmt},
-    tracked_file::TrackedFile,
 };
 use standardizer_common::tools::Tool;
 use std::{
     collections::BTreeMap,
     error::Error,
-    ffi::OsString,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -19,22 +18,28 @@ pub(crate) struct Conformance;
 impl Conformance {
     pub(crate) fn execute(
         repository: &GitRepository,
-        files: &[TrackedFile],
+        files: &[ProjectFile],
         intent: ConformanceIntent,
-    ) -> Result<BTreeMap<PathBuf, OsString>, Box<dyn Error>> {
+    ) -> Result<BTreeMap<PathBuf, GitObjectId>, Box<dyn Error>> {
         let root = repository.root();
         let routing = routing::load()?;
         let mut batches: BTreeMap<Tool, Vec<&Path>> = BTreeMap::new();
 
-        let tracked: BTreeMap<&Path, &TrackedFile> =
-            files.iter().map(|file| (file.path(), file)).collect();
-
-        let mut expected: BTreeMap<PathBuf, OsString> = files
-            .iter()
-            .map(|file| (file.path().to_path_buf(), file.blob().clone()))
-            .collect();
+        let mut candidates: BTreeMap<&Path, &ProjectFile> = BTreeMap::new();
+        let mut expected: BTreeMap<PathBuf, GitObjectId> = BTreeMap::new();
 
         for file in files {
+            if file.versioning_status() != Some(VersioningStatus::Tracked) {
+                continue;
+            }
+
+            let Some(entry) = file.git_index_entry() else {
+                continue;
+            };
+
+            candidates.insert(file.path(), file);
+            expected.insert(file.path().to_path_buf(), entry.object_id().clone());
+
             for tool in routing.tools(file.path()) {
                 batches.entry(tool).or_default().push(file.path());
             }
@@ -52,7 +57,14 @@ impl Conformance {
 
         for (tool, paths) in batches {
             let execute = |command: &mut Command, paths: &[&Path]| {
-                Self::execute_checked(repository, &tracked, &mut expected, command, paths, intent)
+                Self::execute_checked(
+                    repository,
+                    &candidates,
+                    &mut expected,
+                    command,
+                    paths,
+                    intent,
+                )
             };
 
             let result = match tool {
@@ -72,8 +84,8 @@ impl Conformance {
 
     fn execute_checked(
         repository: &GitRepository,
-        tracked: &BTreeMap<&Path, &TrackedFile>,
-        expected: &mut BTreeMap<PathBuf, OsString>,
+        candidates: &BTreeMap<&Path, &ProjectFile>,
+        expected: &mut BTreeMap<PathBuf, GitObjectId>,
         command: &mut Command,
         paths: &[&Path],
         intent: ConformanceIntent,
@@ -85,7 +97,7 @@ impl Conformance {
                 continue;
             };
 
-            let file = tracked.get(path).ok_or("missing tracked file")?;
+            let file = candidates.get(path).ok_or("missing project file")?;
 
             if repository.matches(file, blob)? {
                 eligible.push(path);
@@ -110,7 +122,7 @@ impl Conformance {
 
         if intent == ConformanceIntent::FixConformance {
             for path in eligible {
-                let file = tracked.get(path).ok_or("missing tracked file")?;
+                let file = candidates.get(path).ok_or("missing project file")?;
 
                 match repository.capture(file)? {
                     Some(blob) => {

@@ -3,12 +3,12 @@ mod cli;
 mod configuration;
 mod git_repository;
 mod goals;
+mod project_file;
 mod resolved_tool;
 mod routing;
 mod runnung_operation;
 mod tools;
 mod tools_gui;
-mod tracked_file;
 
 use std::process::ExitCode;
 
