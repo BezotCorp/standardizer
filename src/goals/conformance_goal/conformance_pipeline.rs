@@ -10,6 +10,13 @@ impl ConformancePipeline {
     pub(crate) fn run(arguments: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
         let intent = ConformanceIntent::from_arguments(arguments)?;
         let repository = GitRepository::discover()?;
+
+        let _fix_lock = if intent == ConformanceIntent::FixConformance {
+            Some(repository.fix_lock()?)
+        } else {
+            None
+        };
+
         let configuration = crate::configuration::RepositoryConfiguration::load(repository.root())?;
 
         if intent == crate::goals::ConformanceIntent::FixConformance {
