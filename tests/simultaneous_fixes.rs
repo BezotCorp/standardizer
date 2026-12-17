@@ -80,6 +80,17 @@ fn simultaneous_fixes() -> Result<(), Box<dyn Error>> {
         let first = first.wait_with_output()?;
         let second = second?;
 
+        for (name, output) in [("First fix", &first), ("Second fix", &second)] {
+            println!("{name}: {}", output.status);
+            println!("stdout:\n{}", String::from_utf8_lossy(&output.stdout));
+            println!("stderr:\n{}", String::from_utf8_lossy(&output.stderr));
+        }
+
+        println!(
+            "Final status:\n{}",
+            String::from_utf8_lossy(&git(&["status", "--porcelain=v1"])?),
+        );
+
         assert_eq!(
             fs::read(root.join("example.rs"))?,
             b"fn main() {\n    println!(\"hello\");\n}\n"
