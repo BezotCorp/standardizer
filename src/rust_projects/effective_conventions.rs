@@ -2,7 +2,7 @@ use std::{error::Error, path::Path};
 
 use crate::{
     configuration::{RepositoryConfiguration, Resolved, RustProperties},
-    project_file::RepositoryPath,
+    project_files::RepositoryPath,
     rust_projects::{CargoTopology, RustContext, RustResolution, RustVersion, TomlProperty},
 };
 

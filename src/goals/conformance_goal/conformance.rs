@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     goals::{Formatting, NativeVerdicts},
-    project_file::ProjectFile,
+    project_files::ProjectFile,
     routing,
     rust_projects::RustPlan,
     tools::{Biome, Rustfmt},

@@ -6,21 +6,21 @@ use crate::{
 };
 
 /// Connects the transaction engine to a Git working tree.
-pub(crate) struct GitTransactionHost<'a> {
+pub(crate) struct GitTransactionHost<'a, F> {
     repository: &'a GitRepository,
-    validate: Box<dyn Fn(&Path, &[&Path]) -> Result<bool, Box<dyn Error>> + 'a>,
+    validate: F,
     rejected: Cell<bool>,
     diverged: Cell<bool>,
 }
 
-impl<'a> GitTransactionHost<'a> {
-    pub(crate) fn new(
-        repository: &'a GitRepository,
-        validate: impl Fn(&Path, &[&Path]) -> Result<bool, Box<dyn Error>> + 'a,
-    ) -> Self {
+impl<'a, F> GitTransactionHost<'a, F>
+where
+    F: Fn(&Path, &[&Path]) -> Result<bool, Box<dyn Error>>,
+{
+    pub(crate) fn new(repository: &'a GitRepository, validate: F) -> Self {
         Self {
             repository,
-            validate: Box::new(validate),
+            validate,
             rejected: Cell::new(false),
             diverged: Cell::new(false),
         }
@@ -36,7 +36,10 @@ impl<'a> GitTransactionHost<'a> {
     }
 }
 
-impl TransactionHost for GitTransactionHost<'_> {
+impl<F> TransactionHost for GitTransactionHost<'_, F>
+where
+    F: Fn(&Path, &[&Path]) -> Result<bool, Box<dyn Error>>,
+{
     fn requires_versioning_retry(&self) -> bool {
         self.rejected()
     }

@@ -1,6 +1,6 @@
 use crate::{
     configuration::Resolved,
-    project_file::RepositoryPath,
+    project_files::RepositoryPath,
     rust_projects::{CargoManifest, MemberPatterns},
 };
 use std::{

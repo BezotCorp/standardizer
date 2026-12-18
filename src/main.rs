@@ -3,7 +3,7 @@ mod configuration;
 mod durable_filesystem;
 mod goals;
 mod native_correction;
-mod project_file;
+mod project_files;
 mod routing;
 mod running_operation;
 mod rust_projects;

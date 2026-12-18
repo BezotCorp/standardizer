@@ -9,7 +9,7 @@ use std::{
 use crate::{
     configuration::StandardizerDirectory,
     native_correction::NativeCorrection,
-    project_file::{ProjectFile, RepositoryPath},
+    project_files::{ProjectFile, RepositoryPath},
     rust_projects::RustPlan,
     transactions::PlannedChange,
     versioning_system::{GitRepository, StagingInstruction, StagingRequest},

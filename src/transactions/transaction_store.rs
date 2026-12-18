@@ -218,7 +218,7 @@ impl TransactionStore {
 
         self.record_marker(phase.marker())?;
 
-        let mut obsolete = phase.earlier().into_iter().peekable();
+        let mut obsolete = phase.earlier().peekable();
 
         if obsolete.peek().is_some() {
             let worker = CleanupWorker::start();
@@ -377,12 +377,13 @@ impl TransactionStore {
     /// Removes entry data only when the recorded phase permits it. All entry
     /// data is inspected before the bounded cleanup queue is fed.
     fn clean_entries(&self) -> io::Result<()> {
-        if let Some(phase) = self.phase()? {
-            if !phase.modified_nothing() && !phase.is_completed() {
-                return Err(io::Error::other(
-                    "cannot clean entries during an incomplete transaction",
-                ));
-            }
+        if let Some(phase) = self.phase()?
+            && !phase.modified_nothing()
+            && !phase.is_completed()
+        {
+            return Err(io::Error::other(
+                "cannot clean entries during an incomplete transaction",
+            ));
         }
 
         let directories = self.entry_directories()?;

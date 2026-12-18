@@ -1,4 +1,4 @@
-use crate::{project_file::RepositoryPath, versioning_system::GitRepository};
+use crate::{project_files::RepositoryPath, versioning_system::GitRepository};
 use globset::GlobBuilder;
 use std::{
     collections::BTreeSet,

@@ -11,7 +11,7 @@ use std::{
 
 use crate::{
     configuration::DeletionPolicy,
-    project_file::ProjectFile,
+    project_files::ProjectFile,
     transactions::{ContentDigest, TransactionEntry},
     versioning_system::{
         GitFileMode, GitIndexEntry, GitObjectId, GitVersioning, StagingRequest, Versioning,

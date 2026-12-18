@@ -1,7 +1,7 @@
 use crate::{
     configuration::RustProperties,
     native_correction::NativeCorrection,
-    project_file::RepositoryPath,
+    project_files::RepositoryPath,
     rust_projects::{RustResolution, TomlProperty},
 };
 use std::{

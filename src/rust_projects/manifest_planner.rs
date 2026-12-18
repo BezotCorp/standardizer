@@ -1,6 +1,6 @@
 use crate::{
     configuration::{Authority, RepositoryConfiguration, Resolved, RustProperties},
-    project_file::RepositoryPath,
+    project_files::RepositoryPath,
     rust_projects::{CargoTopology, RustResolution, TomlProperty},
 };
 use std::{

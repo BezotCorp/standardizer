@@ -1,7 +1,7 @@
 use crate::{
     configuration::{Authority, RustProperties},
     native_correction::NativeCorrection,
-    project_file::RepositoryPath,
+    project_files::RepositoryPath,
     rust_projects::{CargoTopology, RustResolution, ToolchainFile},
 };
 use std::{

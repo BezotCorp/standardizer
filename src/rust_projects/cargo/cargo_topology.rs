@@ -1,6 +1,6 @@
 use crate::{
     configuration::{RepositoryConfiguration, Resolved},
-    project_file::RepositoryPath,
+    project_files::RepositoryPath,
     rust_projects::{
         CargoManifest, CargoPackage, CargoWorkspace, InheritedValues, MemberDirectories,
         MemberPatterns, TomlProperty,

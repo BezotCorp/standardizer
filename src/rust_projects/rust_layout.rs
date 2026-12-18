@@ -1,6 +1,6 @@
 use crate::{
     configuration::RepositoryConfiguration,
-    project_file::RepositoryPath,
+    project_files::RepositoryPath,
     rust_projects::{CargoManifest, MemberDirectories, MemberPatterns, ToolchainFile},
     tools::Rustfmt,
     versioning_system::GitRepository,

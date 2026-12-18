@@ -5,7 +5,7 @@ use crate::{
     goals::{Conformance, ConformanceIntent, NativeConformance, Projection, Recovery},
     rust_projects::RustPlan,
     tools::Biome,
-    transactions::{PlannedChange, Transaction, TransactionStore},
+    transactions::{Transaction, TransactionStore},
     versioning_system::{GitRepository, GitTransactionHost, StagingInstruction},
 };
 

@@ -7,7 +7,7 @@ use toml_edit::{Array, DocumentMut, InlineTable, Item, TableLike, Value};
 
 use crate::{
     configuration::Resolved,
-    project_file::RepositoryPath,
+    project_files::RepositoryPath,
     rust_projects::{CargoManifest, CargoTopology, TomlProperty},
 };
 
