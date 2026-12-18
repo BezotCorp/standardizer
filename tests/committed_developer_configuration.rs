@@ -54,11 +54,20 @@ fn developer_removes_committed_personal_configuration() -> Result<(), Box<dyn Er
         };
 
         let path = root.join(".standardizer/dev.json");
+        fs::write(&path, r#"{"versioning":{"automatic_deletions":"never"}}"#)?;
+        let staged = command("git")
+            .args(["add", "--force", "--", ".standardizer/dev.json"])
+            .output()?;
+        assert!(
+            staged.status.success(),
+            "{}",
+            String::from_utf8_lossy(&staged.stderr)
+        );
         let before = fs::read(&path)?;
 
         let settings: serde_json::Value = serde_json::from_slice(&before)?;
 
-        assert_eq!(settings["deletion"], "ignore");
+        assert_eq!(settings["versioning"]["automatic_deletions"], "never");
 
         let commit = command("git")
             .args(["commit", "--quiet", "-m", "chore: commit prepared fixtures"])

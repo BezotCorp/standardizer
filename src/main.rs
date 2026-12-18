@@ -1,14 +1,16 @@
-mod cargo_metadata;
 mod cli;
 mod configuration;
-mod git_repository;
+mod durable_filesystem;
 mod goals;
-mod resolved_tool;
+mod native_correction;
+mod project_files;
 mod routing;
-mod runnung_operation;
+mod running_operation;
+mod rust_projects;
 mod tools;
 mod tools_gui;
-mod tracked_file;
+mod transactions;
+mod versioning_system;
 
 use std::process::ExitCode;
 

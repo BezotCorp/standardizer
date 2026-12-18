@@ -1,14 +1,18 @@
-use crate::configuration::DeletionPolicy;
-use serde_json::Value;
+use crate::configuration::unique_json::UniqueJson;
+use crate::configuration::{
+    configuration_object::ConfigurationObject, rust_settings::RustSettings,
+    versioning_settings::VersioningSettings,
+};
 use std::{error::Error, fs, io::ErrorKind, path::Path};
 
 #[derive(Debug, Default)]
-pub(in crate::configuration) struct Settings {
-    deletion: Option<DeletionPolicy>,
+pub(crate) struct Settings {
+    versioning: VersioningSettings,
+    rust: RustSettings,
 }
 
 impl Settings {
-    pub(in crate::configuration) fn load(path: &Path) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn load(path: &Path) -> Result<Self, Box<dyn Error>> {
         let content = match fs::read_to_string(path) {
             Ok(content) => content,
             Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -21,38 +25,29 @@ impl Settings {
     }
 
     fn parse(content: &str) -> Result<Self, Box<dyn Error>> {
-        let value: Value = serde_json::from_str(content)?;
+        let value = serde_json::from_str::<UniqueJson>(content)?.into_value();
 
-        let object = value
-            .as_object()
-            .ok_or("configuration must be a JSON object")?;
+        let object =
+            ConfigurationObject::parse("", &value, &["versioning", "rust"], &["typescript"])?;
 
-        for key in object.keys() {
-            if key != "deletion" {
-                return Err(format!("unknown configuration property '{key}'").into());
-            }
-        }
-
-        let deletion = match object.get("deletion") {
-            None => None,
-            Some(Value::String(value)) if value == "ignore" => Some(DeletionPolicy::Ignore),
-            Some(value) => {
-                return Err(
-                    format!("invalid value {value} for 'deletion': expected \"ignore\"").into(),
-                );
-            }
+        let versioning = match object.get("versioning") {
+            Some(value) => VersioningSettings::parse(value)?,
+            None => VersioningSettings::default(),
         };
 
-        Ok(Self { deletion })
+        let rust = match object.get("rust") {
+            Some(value) => RustSettings::parse(value)?,
+            None => RustSettings::default(),
+        };
+
+        Ok(Self { versioning, rust })
     }
 
-    pub(in crate::configuration) fn merge(self, fallback: Self) -> Self {
-        Self {
-            deletion: self.deletion.or(fallback.deletion),
-        }
+    pub(crate) fn versioning(&self) -> &VersioningSettings {
+        &self.versioning
     }
 
-    pub(in crate::configuration) fn deletion(&self) -> DeletionPolicy {
-        self.deletion.unwrap_or_default()
+    pub(crate) fn rust(&self) -> &RustSettings {
+        &self.rust
     }
 }

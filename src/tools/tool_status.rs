@@ -1,5 +1,4 @@
-use crate::resolved_tool::ResolvedTool;
-use crate::tools::ManagedToolState;
+use crate::tools::{ManagedToolState, ResolvedTool};
 use standardizer_common::tools::Tool;
 use std::path::PathBuf;
 

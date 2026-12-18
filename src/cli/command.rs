@@ -1,6 +1,8 @@
-use crate::cli::help::{HELP, conformance_help};
-use crate::goals::ConformancePipeline;
-use crate::tools::ToolCommand;
+use crate::cli::{
+    help::{HELP, RESUME_HELP, conformance_help},
+    tools_command,
+};
+use crate::goals::{ConformancePipeline, Recovery};
 use std::{env, error::Error, iter};
 
 pub(crate) fn run() -> Result<(), Box<dyn Error>> {
@@ -24,7 +26,20 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
 
-        Some("tools") => ToolCommand::run(arguments),
+        Some("tools") => tools_command::run(arguments),
+        Some("resume") => {
+            let rest: Vec<_> = arguments.collect();
+
+            match rest.first().and_then(|argument| argument.to_str()) {
+                None if rest.is_empty() => Recovery::run(),
+                Some("-h" | "--help") if rest.len() == 1 => {
+                    print!("{RESUME_HELP}");
+
+                    Ok(())
+                }
+                _ => Err("'resume' takes no argument".into()),
+            }
+        }
         Some(name @ ("check" | "fix")) => {
             let rest: Vec<_> = arguments.collect();
 

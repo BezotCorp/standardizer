@@ -22,3 +22,5 @@ if ! command -v standardizer >/dev/null 2>&1; then
 fi
 
 standardizer fix
+
+cargo clippy --locked --all-targets -- -D warnings

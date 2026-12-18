@@ -6,6 +6,15 @@ pub(crate) enum ToolSource {
 }
 
 impl ToolSource {
+    /// The source as the graphical interface names it.
+    pub(crate) fn interface_label(self) -> &'static str {
+        match self {
+            Self::Project => "Projet",
+            Self::Managed => "Standardizer",
+            Self::Path => "Système (PATH)",
+        }
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Project => "project",
