@@ -1,4 +1,4 @@
-use crate::project_file::{GitIndexEntry, VersioningStatus};
+use crate::versioning_system::{GitIndexEntry, VersioningStatus};
 
 pub(crate) struct GitVersioning {
     status: VersioningStatus,

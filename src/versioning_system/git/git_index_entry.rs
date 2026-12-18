@@ -1,5 +1,6 @@
-use crate::project_file::{GitFileMode, GitObjectId};
+use crate::versioning_system::{GitFileMode, GitObjectId};
 
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct GitIndexEntry {
     object_id: GitObjectId,
     mode: GitFileMode,

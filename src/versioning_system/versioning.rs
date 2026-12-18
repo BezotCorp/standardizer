@@ -1,4 +1,4 @@
-use crate::project_file::{GitVersioning, VersioningStatus};
+use crate::versioning_system::{GitVersioning, VersioningStatus};
 
 pub(crate) enum Versioning {
     Git(GitVersioning),

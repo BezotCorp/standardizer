@@ -1,7 +1,9 @@
 use crate::{
-    resolved_tool::ResolvedTool,
-    tools::{BiomeInstallation, RustfmtInstallation},
-    tools::{ManagedToolState, ToolSource, ToolStatus},
+    rust_projects::RustContext,
+    tools::{
+        BiomeInstallation, ManagedToolState, ResolvedTool, RustfmtInstallation, ToolSource,
+        ToolStatus,
+    },
 };
 use standardizer_common::tools::Tool;
 use std::{
@@ -35,6 +37,19 @@ impl ToolManager {
 
             if Self::compatible_version(tool, &version)? {
                 return Ok(Some(ResolvedTool::new(candidate.0, candidate.1, version)));
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// Resolves Rustfmt as it would run for one project and its toolchain.
+    pub(crate) fn resolve_rustfmt(
+        context: &RustContext,
+    ) -> Result<Option<ResolvedTool>, Box<dyn Error>> {
+        for (path, source) in Self::rustfmt_candidates() {
+            if let Ok(Some(version)) = RustfmtInstallation::version_in(&path, context) {
+                return Ok(Some(ResolvedTool::new(path, source, version)));
             }
         }
 

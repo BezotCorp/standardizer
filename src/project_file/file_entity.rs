@@ -1,11 +1,11 @@
-use crate::project_file::{FileLocation, Versioning};
+use crate::{project_file::FileLocation, versioning_system::Versioning};
 
-pub(crate) struct File {
+pub(crate) struct FileEntity {
     location: FileLocation,
     versioning: Option<Versioning>,
 }
 
-impl File {
+impl FileEntity {
     pub(crate) fn new(location: FileLocation, versioning: Option<Versioning>) -> Self {
         Self {
             location,

@@ -22,10 +22,6 @@ impl RunningOperation {
     }
 
     pub(crate) fn label(&self) -> &'static str {
-        match self.operation {
-            ToolOperation::Install => "Installing Biome…",
-            ToolOperation::Reinstall => "Reinstalling Biome…",
-            ToolOperation::Uninstall => "Uninstalling Biome…",
-        }
+        self.operation.progress_label()
     }
 }

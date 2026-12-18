@@ -1,14 +1,18 @@
-use crate::configuration::versioning_settings::VersioningSettings;
+use crate::configuration::{
+    configuration_object::ConfigurationObject, rust_settings::RustSettings,
+    versioning_settings::VersioningSettings,
+};
 use serde_json::Value;
 use std::{error::Error, fs, io::ErrorKind, path::Path};
 
 #[derive(Debug, Default)]
-pub(in crate::configuration) struct Settings {
+pub(crate) struct Settings {
     versioning: VersioningSettings,
+    rust: RustSettings,
 }
 
 impl Settings {
-    pub(in crate::configuration) fn load(path: &Path) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn load(path: &Path) -> Result<Self, Box<dyn Error>> {
         let content = match fs::read_to_string(path) {
             Ok(content) => content,
             Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -23,25 +27,27 @@ impl Settings {
     fn parse(content: &str) -> Result<Self, Box<dyn Error>> {
         let value: Value = serde_json::from_str(content)?;
 
-        let object = value
-            .as_object()
-            .ok_or("configuration must be a JSON object")?;
-
-        for key in object.keys() {
-            if key != "versioning" {
-                return Err(format!("unknown configuration property '{key}'").into());
-            }
-        }
+        let object =
+            ConfigurationObject::parse("", &value, &["versioning", "rust"], &["typescript"])?;
 
         let versioning = match object.get("versioning") {
             Some(value) => VersioningSettings::parse(value)?,
             None => VersioningSettings::default(),
         };
 
-        Ok(Self { versioning })
+        let rust = match object.get("rust") {
+            Some(value) => RustSettings::parse(value)?,
+            None => RustSettings::default(),
+        };
+
+        Ok(Self { versioning, rust })
     }
 
-    pub(in crate::configuration) fn versioning(&self) -> &VersioningSettings {
+    pub(crate) fn versioning(&self) -> &VersioningSettings {
         &self.versioning
+    }
+
+    pub(crate) fn rust(&self) -> &RustSettings {
+        &self.rust
     }
 }

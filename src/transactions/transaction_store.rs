@@ -1,0 +1,732 @@
+use crate::transactions::{
+    BinaryPatch, CleanupWorker, ContentDigest, PlannedChange, TransactionEntry, TransactionPhase,
+};
+use std::{
+    error::Error,
+    fs::{self, File},
+    io::{self, BufReader, ErrorKind, Write},
+    path::{Component, Path, PathBuf},
+};
+
+/// The files of the single transaction a working tree may have.
+pub(crate) struct TransactionStore {
+    root: PathBuf,
+    directory: PathBuf,
+}
+
+impl TransactionStore {
+    pub(crate) const PATH: &str = ".standardizer/transactions";
+
+    pub(crate) const PREPARED_PATH: &str = ".standardizer/prepared";
+
+    const CONTENT: &str = "content";
+    const ENTRY_COUNT: &str = "entry_count";
+    const REPROJECTION_REQUIRED: &str = "reprojection_required";
+    /// Keeps the storage out of version control without touching any versioned
+    /// or shared exclusion file. It disappears with the transaction.
+    const SELF_EXCLUSION: &str = ".gitignore";
+    const FILE_PATH: &str = "path";
+    const BEFORE: &str = "before.sha256";
+    const AFTER: &str = "after.sha256";
+    const PATCH: &str = "patch";
+    const VERSIONING: &str = "versioning";
+
+    pub(crate) fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            directory: root.join(Self::PATH),
+        }
+    }
+
+    fn marker_exists(&self, name: &str) -> io::Result<bool> {
+        self.validate_storage()?;
+
+        let path = self.directory.join(name);
+
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_file() && metadata.len() == 0 => Ok(true),
+            Ok(_) => Err(io::Error::other(format!(
+                "invalid transaction marker: {}",
+                path.display()
+            ))),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn record_marker(&self, name: &str) -> io::Result<()> {
+        self.create_directories(&self.directory)?;
+
+        let path = self.directory.join(name);
+
+        match File::create_new(&path) {
+            Ok(file) => file.sync_all()?,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                if !self.marker_exists(name)? {
+                    return Err(io::Error::other(format!(
+                        "transaction marker disappeared: {}",
+                        path.display()
+                    )));
+                }
+
+                File::open(&path)?.sync_all()?;
+            }
+            Err(error) => return Err(error),
+        }
+
+        Self::sync_directory(&self.directory)
+    }
+
+    pub(crate) fn reprojection_required(&self) -> io::Result<bool> {
+        self.marker_exists(Self::REPROJECTION_REQUIRED)
+    }
+
+    pub(crate) fn require_reprojection(&self) -> io::Result<()> {
+        self.record_marker(Self::REPROJECTION_REQUIRED)
+    }
+
+    pub(crate) fn finish_reprojection(&self) -> io::Result<()> {
+        if self.phase()?.is_some() {
+            return Err(io::Error::other(
+                "cannot finish reprojection during an active transaction",
+            ));
+        }
+
+        if self.reprojection_required()? {
+            Self::remove_file(&self.directory.join(Self::REPROJECTION_REQUIRED))?;
+            Self::sync_directory(&self.directory)?;
+        }
+
+        self.close()
+    }
+
+    pub(crate) fn prepared(&self) -> PathBuf {
+        self.root.join(Self::PREPARED_PATH)
+    }
+
+    /// The prepared content belongs to the persisted entry and remains
+    /// recoverable until the transaction authorizes its removal.
+    pub(crate) fn prepared_content(&self, number: usize) -> io::Result<PathBuf> {
+        self.validate_storage()?;
+
+        let prepared = self.prepared();
+        Self::validate_directory(&prepared)?;
+
+        let directory = prepared.join(format!("{number:06}"));
+        Self::validate_directory(&directory)?;
+
+        Ok(directory.join(Self::CONTENT))
+    }
+
+    /// The most advanced recorded phase, several markers possibly remaining
+    /// after an interruption.
+    pub(crate) fn phase(&self) -> io::Result<Option<TransactionPhase>> {
+        self.validate_storage()?;
+
+        match fs::symlink_metadata(self.directory.join("prepared")) {
+            Ok(_) => {
+                return Err(io::Error::other(
+                    "previous transaction storage layout detected; complete recovery with the Standardizer version that created it",
+                ));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+
+        let mut latest = None;
+
+        for phase in TransactionPhase::ALL.into_iter().rev() {
+            if self.marker_exists(phase.marker())? && latest.is_none() {
+                latest = Some(phase);
+            }
+        }
+
+        Ok(latest)
+    }
+
+    /// Records `phase` durably before removing the markers of earlier phases.
+    pub(crate) fn advance(&self, phase: TransactionPhase) -> io::Result<()> {
+        self.create_directories(&self.directory)?;
+
+        let exclusion = self.directory.join(Self::SELF_EXCLUSION);
+
+        match File::create_new(&exclusion) {
+            Ok(mut file) => {
+                file.write_all(b"*\n")?;
+                file.sync_all()?;
+                Self::sync_directory(&self.directory)?;
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                if !fs::symlink_metadata(&exclusion)?.file_type().is_file() {
+                    return Err(io::Error::other(format!(
+                        "invalid transaction exclusion: {}",
+                        exclusion.display()
+                    )));
+                }
+
+                if fs::read(&exclusion)? != b"*\n" {
+                    return Err(io::Error::other(format!(
+                        "unexpected transaction exclusion: {}",
+                        exclusion.display()
+                    )));
+                }
+
+                File::open(&exclusion)?.sync_all()?;
+                Self::sync_directory(&self.directory)?;
+            }
+            Err(error) => return Err(error),
+        }
+
+        self.record_marker(phase.marker())?;
+
+        let mut obsolete = phase.earlier().into_iter().peekable();
+
+        if obsolete.peek().is_some() {
+            let worker = CleanupWorker::start();
+
+            for earlier in obsolete {
+                worker.remove(self.directory.join(earlier.marker()));
+            }
+
+            worker.finish()?;
+        }
+
+        Self::sync_directory(&self.directory)
+    }
+
+    pub(crate) fn persist(&self, changes: Vec<PlannedChange>) -> Result<(), Box<dyn Error>> {
+        let prepared = self.prepared();
+
+        self.create_directories(&prepared)?;
+
+        let count = changes.len();
+
+        for (number, change) in changes.into_iter().enumerate() {
+            let entry = TransactionEntry::from_change(&change);
+            let patch = BinaryPatch::between(
+                change.before().unwrap_or_default(),
+                change.after().unwrap_or_default(),
+            );
+
+            drop(change);
+
+            let directory = prepared.join(format!("{number:06}"));
+
+            fs::create_dir(&directory)?;
+
+            for (name, content) in [
+                (Self::FILE_PATH, Self::path_bytes(entry.path())?),
+                (
+                    Self::BEFORE,
+                    ContentDigest::encode(entry.before()).into_bytes(),
+                ),
+                (
+                    Self::AFTER,
+                    ContentDigest::encode(entry.after()).into_bytes(),
+                ),
+                (Self::VERSIONING, entry.versioning().to_vec()),
+            ] {
+                let mut file = File::create_new(directory.join(name))?;
+
+                file.write_all(&content)?;
+                file.sync_all()?;
+            }
+
+            let mut file = File::create_new(directory.join(Self::PATCH))?;
+
+            patch.write_to(&mut file)?;
+            file.sync_all()?;
+
+            Self::sync_directory(&directory)?;
+        }
+
+        Self::sync_directory(&prepared)?;
+
+        let mut count_file = File::create_new(self.directory.join(Self::ENTRY_COUNT))?;
+
+        write!(count_file, "{count}")?;
+        count_file.sync_all()?;
+        Self::sync_directory(&self.directory)?;
+
+        Ok(())
+    }
+
+    /// Fails on incomplete or unreadable data rather than applying part of it.
+    pub(crate) fn load(&self) -> Result<Vec<TransactionEntry>, Box<dyn Error>> {
+        let mut directories = self.entry_directories()?;
+        directories.sort();
+
+        let count_path = self.directory.join(Self::ENTRY_COUNT);
+
+        if !fs::symlink_metadata(&count_path)
+            .map_err(|error| format!("incomplete or corrupted transaction data: {error}"))?
+            .file_type()
+            .is_file()
+        {
+            return Err("incomplete or corrupted transaction data: invalid entry count".into());
+        }
+
+        let expected = fs::read_to_string(&count_path)?
+            .parse::<usize>()
+            .map_err(|error| format!("incomplete or corrupted transaction data: {error}"))?;
+
+        if expected == 0 || directories.len() != expected {
+            return Err(format!(
+                "incomplete or corrupted transaction data: expected {} entries, found {}",
+                expected,
+                directories.len()
+            )
+            .into());
+        }
+
+        for (number, directory) in directories.iter().enumerate() {
+            if directory != &self.prepared().join(format!("{number:06}")) {
+                return Err(format!(
+                    "incomplete or corrupted transaction data: invalid entry {}",
+                    directory.display()
+                )
+                .into());
+            }
+        }
+
+        let entries = directories
+            .iter()
+            .map(|directory| {
+                Self::load_entry(directory).map_err(|error| {
+                    format!(
+                        "incomplete or corrupted transaction data in {}: {error}",
+                        directory.display()
+                    )
+                    .into()
+                })
+            })
+            .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+
+        let mut paths = std::collections::BTreeSet::new();
+
+        for entry in &entries {
+            if !paths.insert(entry.path()) {
+                return Err(format!(
+                    "incomplete or corrupted transaction data: duplicate path {}",
+                    entry.path().display()
+                )
+                .into());
+            }
+        }
+
+        Ok(entries)
+    }
+
+    /// Removes entry data only when the recorded phase permits it.
+    /// Directory traversal feeds the bounded cleanup queue progressively.
+    pub(crate) fn clean_entries(&self) -> io::Result<()> {
+        if let Some(phase) = self.phase()? {
+            if !phase.modified_nothing()
+                && phase.marker() != TransactionPhase::TransactionCompleted.marker()
+            {
+                return Err(io::Error::other(
+                    "cannot clean entries during an incomplete transaction",
+                ));
+            }
+        }
+
+        let directories = self.entry_directories()?;
+
+        if directories.is_empty() {
+            return Ok(());
+        }
+
+        let worker = CleanupWorker::start();
+
+        let traversal = (|| -> io::Result<()> {
+            for directory in directories {
+                Self::validate_directory(&directory)?;
+
+                for file in fs::read_dir(&directory)? {
+                    let file = file?;
+
+                    if file.file_type()?.is_dir() {
+                        return Err(io::Error::other(format!(
+                            "unexpected directory in transaction entry: {}",
+                            file.path().display()
+                        )));
+                    }
+
+                    worker.remove(file.path());
+                }
+
+                worker.remove(directory);
+            }
+
+            Ok(())
+        })();
+
+        let cleanup = worker.finish();
+
+        match (traversal, cleanup) {
+            (Ok(()), result) => result,
+            (Err(error), Ok(())) => Err(error),
+            (Err(traversal), Err(cleanup)) => Err(io::Error::other(format!(
+                "transaction traversal failed: {traversal}; cleanup failed: {cleanup}"
+            ))),
+        }
+    }
+
+    /// Ends the transaction: its data is gone, the last marker is removed last,
+    /// then the directories left empty.
+    pub(crate) fn close(&self) -> io::Result<()> {
+        self.validate_storage()?;
+
+        let prepared = self.prepared();
+
+        if prepared.try_exists()? {
+            Self::sync_directory(&prepared)?;
+            fs::remove_dir(&prepared)?;
+
+            if let Some(parent) = prepared.parent() {
+                Self::sync_directory(parent)?;
+            }
+        }
+
+        if !self.directory.try_exists()? {
+            return Ok(());
+        }
+
+        Self::sync_directory(&self.directory)?;
+
+        let last = self.phase()?;
+        let pending = self.reprojection_required()?;
+
+        Self::remove_file(&self.directory.join(Self::ENTRY_COUNT))?;
+
+        for phase in TransactionPhase::ALL {
+            if Some(phase) != last {
+                Self::remove_file(&self.directory.join(phase.marker()))?;
+            }
+        }
+
+        Self::sync_directory(&self.directory)?;
+
+        if let Some(phase) = last {
+            Self::remove_file(&self.directory.join(phase.marker()))?;
+            Self::sync_directory(&self.directory)?;
+        }
+
+        if pending {
+            return Ok(());
+        }
+
+        Self::remove_file(&self.directory.join(Self::SELF_EXCLUSION))?;
+        Self::sync_directory(&self.directory)?;
+
+        match fs::remove_dir(&self.directory) {
+            Ok(()) => {
+                if let Some(parent) = self.directory.parent() {
+                    Self::sync_directory(parent)?;
+
+                    // `.standardizer` also holds the configuration.
+                    match fs::remove_dir(parent) {
+                        Ok(()) => Self::sync_directory(&self.root)?,
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                ErrorKind::DirectoryNotEmpty | ErrorKind::NotFound
+                            ) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+
+        Ok(())
+    }
+
+    fn entry_directories(&self) -> io::Result<Vec<PathBuf>> {
+        self.validate_storage()?;
+
+        let prepared = self.prepared();
+
+        match fs::symlink_metadata(&prepared) {
+            Ok(metadata) if metadata.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(io::Error::other("invalid prepared transaction directory"));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error),
+        }
+
+        fs::read_dir(prepared)?
+            .map(|entry| {
+                let entry = entry?;
+
+                if !entry.file_type()?.is_dir() {
+                    return Err(io::Error::other(format!(
+                        "invalid transaction entry: {}",
+                        entry.path().display()
+                    )));
+                }
+
+                Ok(entry.path())
+            })
+            .collect()
+    }
+
+    /// Transaction entries cannot target Git internals or their own storage.
+    pub(crate) fn validate_destination(path: &Path) -> Result<(), Box<dyn Error>> {
+        if path.as_os_str().is_empty()
+            || !path
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
+        {
+            return Err("invalid transaction destination".into());
+        }
+
+        if path.components().any(|component| {
+            component
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(".git")
+        }) {
+            return Err(format!(
+                "transaction destination targets Git internals: {}",
+                path.display()
+            )
+            .into());
+        }
+
+        let mut components = path.components();
+
+        let standardizer = components.next().is_some_and(|component| {
+            component
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(".standardizer")
+        });
+
+        if standardizer
+            && components.next().is_some_and(|component| {
+                let name = component.as_os_str().to_string_lossy();
+
+                name.eq_ignore_ascii_case("transactions") || name.eq_ignore_ascii_case("prepared")
+            })
+        {
+            return Err(format!(
+                "transaction destination targets transaction storage: {}",
+                path.display()
+            )
+            .into());
+        }
+
+        Ok(())
+    }
+
+    fn read_data(directory: &Path, name: &str) -> io::Result<Vec<u8>> {
+        let path = directory.join(name);
+
+        if !fs::symlink_metadata(&path)?.file_type().is_file() {
+            return Err(io::Error::other(format!(
+                "invalid transaction data: {}",
+                path.display()
+            )));
+        }
+
+        fs::read(path)
+    }
+
+    fn open_patch(directory: &Path) -> io::Result<(BufReader<File>, u64)> {
+        let path = directory.join(Self::PATCH);
+
+        if !fs::symlink_metadata(&path)?.file_type().is_file() {
+            return Err(io::Error::other(format!(
+                "invalid transaction patch: {}",
+                path.display()
+            )));
+        }
+
+        let file = File::open(path)?;
+        let metadata = file.metadata()?;
+
+        if !metadata.is_file() {
+            return Err(io::Error::other("invalid transaction patch"));
+        }
+
+        Ok((BufReader::new(file), metadata.len()))
+    }
+
+    fn read_patch(directory: &Path) -> Result<BinaryPatch, Box<dyn Error>> {
+        let (mut reader, length) = Self::open_patch(directory)?;
+
+        Ok(BinaryPatch::read_from(&mut reader, length)?)
+    }
+
+    fn validate_patch(directory: &Path) -> io::Result<()> {
+        let (mut reader, length) = Self::open_patch(directory)?;
+
+        BinaryPatch::validate_from(&mut reader, length)
+    }
+
+    pub(crate) fn load_patch(&self, number: usize) -> Result<BinaryPatch, Box<dyn Error>> {
+        self.validate_storage()?;
+
+        let prepared = self.prepared();
+        Self::validate_directory(&prepared)?;
+
+        let directory = prepared.join(format!("{number:06}"));
+        Self::validate_directory(&directory)?;
+
+        Self::read_patch(&directory)
+    }
+
+    fn load_entry(directory: &Path) -> Result<TransactionEntry, Box<dyn Error>> {
+        let read = |name: &str| Self::read_data(directory, name);
+        let digest = |name: &str| -> Result<Option<ContentDigest>, Box<dyn Error>> {
+            Ok(ContentDigest::decode(std::str::from_utf8(&read(name)?)?)
+                .ok_or_else(|| format!("invalid {name}"))?)
+        };
+
+        let path = Self::path_from(read(Self::FILE_PATH)?)?;
+
+        Self::validate_destination(&path)?;
+
+        // Validate every persisted patch before any publication,
+        // without allocating its inserted content.
+        Self::validate_patch(directory)?;
+
+        Ok(TransactionEntry::new(
+            path,
+            digest(Self::BEFORE)?,
+            digest(Self::AFTER)?,
+            read(Self::VERSIONING)?,
+        ))
+    }
+
+    /// Creates the missing directories below the root and records them durably.
+    fn create_directories(&self, directory: &Path) -> io::Result<()> {
+        if directory == self.root {
+            return Self::validate_directory(directory);
+        }
+
+        let parent = directory
+            .parent()
+            .ok_or_else(|| io::Error::other("invalid transaction directory"))?;
+
+        self.create_directories(parent)?;
+
+        match fs::symlink_metadata(directory) {
+            Ok(metadata) => {
+                if !metadata.file_type().is_dir() {
+                    return Err(io::Error::other(format!(
+                        "invalid transaction directory: {}",
+                        directory.display()
+                    )));
+                }
+
+                return Ok(());
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+
+        match fs::create_dir(directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+
+        Self::validate_directory(directory)?;
+        Self::sync_directory(parent)
+    }
+
+    fn validate_directory(directory: &Path) -> io::Result<()> {
+        if !fs::symlink_metadata(directory)?.file_type().is_dir() {
+            return Err(io::Error::other(format!(
+                "invalid transaction directory: {}",
+                directory.display()
+            )));
+        }
+
+        Ok(())
+    }
+
+    fn validate_storage(&self) -> io::Result<()> {
+        Self::validate_directory(&self.root)?;
+
+        for directory in [&self.directory, &self.prepared()] {
+            let relative = directory
+                .strip_prefix(&self.root)
+                .map_err(io::Error::other)?;
+
+            let mut current = self.root.clone();
+
+            for component in relative.components() {
+                current.push(component);
+
+                match fs::symlink_metadata(&current) {
+                    Ok(metadata) if metadata.file_type().is_dir() => {}
+                    Ok(_) => {
+                        return Err(io::Error::other(format!(
+                            "invalid transaction directory: {}",
+                            current.display()
+                        )));
+                    }
+                    Err(error) if error.kind() == ErrorKind::NotFound => {
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn remove_file(path: &Path) -> io::Result<()> {
+        match fs::remove_file(path) {
+            Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Directories cannot be synchronized on every platform.
+    #[cfg(unix)]
+    pub(crate) fn sync_directory(directory: &Path) -> io::Result<()> {
+        File::open(directory)?.sync_all()
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn sync_directory(_directory: &Path) -> io::Result<()> {
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn path_bytes(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
+        use std::os::unix::ffi::OsStrExt;
+
+        Ok(path.as_os_str().as_bytes().to_vec())
+    }
+
+    #[cfg(not(unix))]
+    fn path_bytes(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
+        Ok(path
+            .to_str()
+            .ok_or("a path is not valid Unicode")?
+            .as_bytes()
+            .to_vec())
+    }
+
+    #[cfg(unix)]
+    fn path_from(bytes: Vec<u8>) -> Result<PathBuf, Box<dyn Error>> {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+        Ok(PathBuf::from(OsString::from_vec(bytes)))
+    }
+
+    #[cfg(not(unix))]
+    fn path_from(bytes: Vec<u8>) -> Result<PathBuf, Box<dyn Error>> {
+        Ok(PathBuf::from(String::from_utf8(bytes)?))
+    }
+}
