@@ -377,8 +377,7 @@ impl CargoTopology {
                     workspace.patterns().matches_glob(directory) && !workspace.excludes(directory);
 
                 if !(literal || implicit || globbed) {
-                    if workspace.patterns().matches_glob(directory) && workspace.excludes(directory)
-                    {
+                    if workspace.excludes(directory) {
                         self.manifest_mut(root)?.administer(declared.authority());
                     }
 
@@ -493,6 +492,7 @@ impl CargoTopology {
             .ok_or("missing Cargo workspace")?;
 
         if workspace.excludes(directory) {
+            self.manifest_mut(root)?.administer(declared.authority());
             return Ok(());
         }
 
@@ -589,6 +589,22 @@ impl CargoTopology {
                     );
                 }
 
+                if strict {
+                    for other in containing
+                        .iter()
+                        .copied()
+                        .chain(dependencies.get(directory))
+                    {
+                        if owner.as_ref() != Some(other) {
+                            return Err(format!(
+                                "contradictory membership: {name} declares package.workspace but also belongs to workspace {}",
+                                RepositoryPath::display(other)
+                            )
+                            .into());
+                        }
+                    }
+                }
+
                 let member = owner.is_some();
 
                 CargoPackage::new(owner, member, false)
@@ -600,6 +616,17 @@ impl CargoTopology {
                         "contradictory membership: {name} is a member of workspaces {} and {}",
                         RepositoryPath::display(owner),
                         RepositoryPath::display(other)
+                    )
+                    .into());
+                }
+
+                if strict
+                    && dependencies
+                        .get(directory)
+                        .is_some_and(|dependency_owner| dependency_owner != *owner)
+                {
+                    return Err(format!(
+                        "contradictory membership: {name} has different explicit and implicit workspace owners"
                     )
                     .into());
                 }

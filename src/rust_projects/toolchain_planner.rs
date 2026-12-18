@@ -21,6 +21,7 @@ impl ToolchainPlanner {
     ) -> Result<Vec<NativeCorrection>, Box<dyn Error>> {
         let mut corrections = Vec::new();
         let mut channels: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
+        let mut authorities: BTreeMap<PathBuf, Authority> = BTreeMap::new();
 
         for (path, content) in files {
             let directory = path.parent().unwrap_or(Path::new(""));
@@ -48,6 +49,12 @@ impl ToolchainPlanner {
             }
 
             // Rustup reads the legacy file first, which sorts first here too.
+            if !channels.contains_key(directory)
+                && let Some(desired) = &desired
+            {
+                authorities.insert(directory.to_path_buf(), desired.authority());
+            }
+
             channels.entry(directory.to_path_buf()).or_insert_with(|| {
                 desired
                     .as_ref()
@@ -85,9 +92,15 @@ impl ToolchainPlanner {
 
             let effective = directory
                 .ancestors()
-                .find_map(|ancestor| channels.get(ancestor));
+                .find_map(|ancestor| channels.get(ancestor).map(|channel| (ancestor, channel)));
 
-            if effective.is_some_and(|channel| channel.as_ref() == Some(desired.value())) {
+            if effective.is_some_and(|(anchor, channel)| {
+                channel.as_ref() == Some(desired.value())
+                    && (desired.authority() != Authority::Team
+                        || authorities
+                            .get(anchor)
+                            .is_some_and(|authority| *authority <= desired.authority()))
+            }) {
                 continue;
             }
 
@@ -116,6 +129,7 @@ impl ToolchainPlanner {
                     desired.value()
                 )],
             ));
+            authorities.insert(anchor.clone(), desired.authority());
             channels.insert(anchor, Some(desired.value().clone()));
         }
 

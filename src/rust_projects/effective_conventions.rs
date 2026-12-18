@@ -71,15 +71,24 @@ impl EffectiveConventions {
                 .into());
             }
 
-            let Some(toolchain) = toolchain else {
-                continue;
-            };
-            let context =
-                RustContext::new(root.join(directory), Some(toolchain.value().clone()), None);
-            // An unavailable toolchain is reported when it has to run.
+            let selected = toolchain.as_ref().map(|value| value.value().clone());
+            let context = RustContext::new(root.join(directory), selected.clone(), None);
+
+            let key = (
+                selected.clone(),
+                selected.is_none().then(|| directory.clone()),
+            );
+
+            // Native Rustup selection may differ between project directories.
             let installed = toolchain_versions
-                .entry(toolchain.value().clone())
+                .entry(key)
                 .or_insert_with(|| ToolchainVersion::of(&context));
+
+            let toolchain_name = selected.as_deref().unwrap_or("native");
+            let toolchain_origin = toolchain.as_ref().map_or_else(
+                || "native Rustup selection".to_owned(),
+                Resolved::provenance,
+            );
 
             let Some(installed) = *installed else {
                 continue;
@@ -87,16 +96,14 @@ impl EffectiveConventions {
 
             if required.is_some_and(|required| installed < required) {
                 return Err(format!(
-                    "{name}: toolchain {} ({toolchain}) does not support edition {edition} ({edition_origin})",
-                    toolchain.value()
+                    "{name}: toolchain {toolchain_name} ({toolchain_origin}) does not support edition {edition} ({edition_origin})"
                 )
                 .into());
             }
 
             if declared.is_some_and(|declared| installed < declared) {
                 return Err(format!(
-                    "{name}: toolchain {} ({toolchain}) is older than rust_version {} ({})",
-                    toolchain.value(),
+                    "{name}: toolchain {toolchain_name} ({toolchain_origin}) is older than rust_version {} ({})",
                     version.unwrap_or_default(),
                     Self::origin(version_convention.as_ref()),
                 )

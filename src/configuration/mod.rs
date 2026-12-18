@@ -23,3 +23,6 @@ pub(crate) use resolved::Resolved;
 pub(crate) use rust_properties::RustProperties;
 pub(crate) use scope::Scope;
 pub(crate) use standardizer_directory::StandardizerDirectory;
+
+mod unique_json;
+mod unique_json_visitor;

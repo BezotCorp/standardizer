@@ -1,8 +1,8 @@
+use crate::configuration::unique_json::UniqueJson;
 use crate::configuration::{
     configuration_object::ConfigurationObject, rust_settings::RustSettings,
     versioning_settings::VersioningSettings,
 };
-use serde_json::Value;
 use std::{error::Error, fs, io::ErrorKind, path::Path};
 
 #[derive(Debug, Default)]
@@ -25,7 +25,7 @@ impl Settings {
     }
 
     fn parse(content: &str) -> Result<Self, Box<dyn Error>> {
-        let value: Value = serde_json::from_str(content)?;
+        let value = serde_json::from_str::<UniqueJson>(content)?.into_value();
 
         let object =
             ConfigurationObject::parse("", &value, &["versioning", "rust"], &["typescript"])?;

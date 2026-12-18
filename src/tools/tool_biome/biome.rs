@@ -102,8 +102,20 @@ impl Biome {
             .output()?;
         let report = String::from_utf8_lossy(&check.stderr);
 
-        if check.status.success() && (!projected || report.contains("Checked 0 files")) {
-            return Ok(ToolProjection::unchanged(true));
+        if check.status.success() {
+            if !projected {
+                return Ok(ToolProjection::unchanged(true));
+            }
+
+            let structured = Self::check_command(executable, root)
+                .arg("--reporter=json")
+                .arg("--")
+                .arg(path)
+                .output()?;
+
+            if structured.status.success() && Self::no_files_processed(&structured.stdout) {
+                return Ok(ToolProjection::unchanged(true));
+            }
         }
 
         let mut argument = OsString::from("--stdin-file-path=");
@@ -194,6 +206,23 @@ impl Biome {
         }
 
         Ok(passed)
+    }
+
+    fn no_files_processed(report: &[u8]) -> bool {
+        let Ok(report) = serde_json::from_slice::<serde_json::Value>(report) else {
+            return false;
+        };
+
+        report
+            .get("summary")
+            .and_then(|summary| summary.get("changed"))
+            .and_then(serde_json::Value::as_u64)
+            == Some(0)
+            && report
+                .get("summary")
+                .and_then(|summary| summary.get("unchanged"))
+                .and_then(serde_json::Value::as_u64)
+                == Some(0)
     }
 
     fn check_command(executable: &Path, root: &Path) -> Command {

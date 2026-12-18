@@ -229,14 +229,55 @@ impl InheritedValues {
 
     /// Compares inherited configuration independently of its representation.
     fn equivalent(left: &Item, right: &Item) -> Result<bool, Box<dyn Error>> {
-        fn normalize(item: &Item) -> Result<serde_json::Value, Box<dyn Error>> {
-            let mut document = toml_edit::DocumentMut::new();
-            document.insert("value", item.clone());
-
-            Ok(toml_edit::de::from_str(&document.to_string())?)
+        fn tables(left: &dyn TableLike, right: &dyn TableLike) -> bool {
+            left.iter().count() == right.iter().count()
+                && left
+                    .iter()
+                    .all(|(key, value)| right.get(key).is_some_and(|other| items(value, other)))
         }
 
-        Ok(normalize(left)? == normalize(right)?)
+        fn values(left: &Value, right: &Value) -> bool {
+            match (left, right) {
+                (Value::String(left), Value::String(right)) => left.value() == right.value(),
+                (Value::Integer(left), Value::Integer(right)) => left.value() == right.value(),
+                (Value::Float(left), Value::Float(right)) => {
+                    left.value() == right.value()
+                        || (left.value().is_nan() && right.value().is_nan())
+                }
+                (Value::Boolean(left), Value::Boolean(right)) => left.value() == right.value(),
+                (Value::Datetime(left), Value::Datetime(right)) => left.value() == right.value(),
+                (Value::Array(left), Value::Array(right)) => {
+                    left.len() == right.len()
+                        && left
+                            .iter()
+                            .zip(right.iter())
+                            .all(|(left, right)| values(left, right))
+                }
+                (Value::InlineTable(left), Value::InlineTable(right)) => tables(left, right),
+                _ => false,
+            }
+        }
+
+        fn items(left: &Item, right: &Item) -> bool {
+            if let (Some(left), Some(right)) = (left.as_table_like(), right.as_table_like()) {
+                return tables(left, right);
+            }
+
+            match (left, right) {
+                (Item::None, Item::None) => true,
+                (Item::Value(left), Item::Value(right)) => values(left, right),
+                (Item::ArrayOfTables(left), Item::ArrayOfTables(right)) => {
+                    left.len() == right.len()
+                        && left
+                            .iter()
+                            .zip(right.iter())
+                            .all(|(left, right)| tables(left, right))
+                }
+                _ => false,
+            }
+        }
+
+        Ok(items(left, right))
     }
 
     fn rebase_dependencies(

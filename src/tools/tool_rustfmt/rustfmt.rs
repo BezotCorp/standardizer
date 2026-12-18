@@ -1,11 +1,16 @@
-use crate::rust_projects::{RustContext, RustPlan};
-use crate::tools::{FormatterProcess, RustfmtInstallation, ToolManager, ToolProjection};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, btree_map},
     error::Error,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::Command,
+};
+
+use crate::{
+    rust_projects::{RustContext, RustPlan},
+    tools::{
+        FormatterProcess, ProjectedConfigurations, RustfmtInstallation, ToolManager, ToolProjection,
+    },
 };
 
 pub(crate) struct Rustfmt;
@@ -71,10 +76,8 @@ impl Rustfmt {
         );
 
         let executable = match executables.entry(key) {
-            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(Self::resolve(context)?)
-            }
+            btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            btree_map::Entry::Vacant(entry) => entry.insert(Self::resolve(context)?),
         };
 
         Ok(executable.as_deref())
@@ -90,7 +93,7 @@ impl Rustfmt {
         projected: bool,
         executables: &mut BTreeMap<(PathBuf, Option<String>), Option<PathBuf>>,
         projected_configurations: &BTreeMap<PathBuf, Option<Vec<u8>>>,
-        projected_files: &crate::tools::ProjectedConfigurations,
+        projected_files: &ProjectedConfigurations,
     ) -> Result<ToolProjection, Box<dyn Error>> {
         let context = plan.context(root, path);
         let Some(executable) = Self::resolve_cached(&context, executables)? else {
@@ -100,19 +103,15 @@ impl Rustfmt {
         };
         let configuration = Self::projected_configuration(root, path, projected_configurations);
 
-        let configuration_changed = configuration
-            .as_ref()
-            .and_then(|path| path.strip_prefix(root).ok())
-            .is_some_and(|path| projected_configurations.contains_key(path));
+        let native_configuration = Self::configuration(root, path);
 
-        let configuration = configuration
-            .as_deref()
-            .map(|path| projected_files.resolve(path));
-
-        if !projected && !configuration_changed {
+        // Native Rustfmt exclusions require the actual source path and
+        // the original configuration directory. The projected edition
+        // is already supplied by Self::command.
+        if !projected && configuration == native_configuration {
             let mut check = Self::command(&context, executable);
 
-            if let Some(configuration) = &configuration {
+            if let Some(configuration) = &native_configuration {
                 check.arg("--config-path").arg(configuration);
             }
 
@@ -126,8 +125,10 @@ impl Rustfmt {
         let mut command = Self::command(&context, executable);
 
         // Standard input must use the complete projected configuration.
-        if let Some(configuration) = configuration {
-            command.arg("--config-path").arg(configuration);
+        if let Some(configuration) = configuration.as_deref() {
+            command
+                .arg("--config-path")
+                .arg(projected_files.resolve(configuration));
         }
 
         command.args(["--emit", "stdout"]);

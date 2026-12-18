@@ -282,7 +282,10 @@ impl ManifestPlanner {
                 centralize
                     && resolution
                         .property(member, property)
-                        .is_some_and(|desired| desired.value() == shared.value())
+                        .is_some_and(|desired| {
+                            desired.value() == shared.value()
+                                && shared.authority() <= desired.authority()
+                        })
             });
 
         if !required {
@@ -330,6 +333,11 @@ impl ManifestPlanner {
             .and_then(|document| TomlProperty::string(document, &["workspace", "package", key]))
             .map(str::to_owned);
         let member = package.member();
+        let shared_authority = package.owner().and_then(|owner| {
+            RustResolution::new(configuration, topology)
+                .workspace_property(owner, Self::inheritable(key))
+                .map(|shared| shared.authority())
+        });
 
         let Some(document) = topology
             .manifest(directory)
@@ -347,10 +355,13 @@ impl ManifestPlanner {
             }
         };
 
-        let inherit = member && shared.as_deref() == Some(desired.value().as_str());
+        let inherited = TomlProperty::inherited(document, key);
+        let inherit = member
+            && shared.as_deref() == Some(desired.value().as_str())
+            && (desired.authority() == crate::configuration::Authority::Developer
+                || shared_authority.is_some_and(|authority| authority <= desired.authority()));
 
-        let conforming = current == Some(desired.value().as_str())
-            && (!inherit || TomlProperty::inherited(document, key));
+        let conforming = current == Some(desired.value().as_str()) && inherited == inherit;
 
         let manifest = topology.manifest_mut(directory)?;
         manifest.administer(desired.authority());

@@ -604,6 +604,27 @@ Continuous integration builds, tests and verifies the package in this prepared p
 
 Integrity checks ensure that only the expected changes and generated artifacts are present during package verification and publication.
 
+## Configuration consistency
+
+Standardizer rejects duplicate JSON properties in both team and developer
+configuration files, including properties inside nested objects.
+
+A team-administered Cargo property may inherit its value from a workspace
+when the shared property has sufficient configuration authority. A matching
+value alone does not establish team authority over its source.
+
+The same principle applies to inherited Rust toolchains. Standardizer
+materializes the required toolchain at an appropriate scope when an existing
+matching toolchain does not have sufficient authority.
+
+Compatibility checks consider the effective Rust compiler, including native
+toolchain selection when no toolchain is explicitly configured in Standardizer.
+Installed compiler versions take precedence over numeric channel names.
+An unavailable compiler is not automatically downloaded.
+
+When a standalone project is already effectively excluded from a workspace,
+the applicable exclusion remains subject to configuration authority.
+
 ## License
 
 Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
