@@ -1,23 +1,40 @@
 use std::{
     error::Error,
     ffi::OsString,
-    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::Command,
 };
 
 use crate::{
-    routing,
-    tools::{BiomeInstallation, FormatterProcess, ToolManager, ToolProjection},
+    cli, routing,
+    tools::{BiomeInstallation, ToolManager, ToolProjection, run_formatter},
 };
 use standardizer_common::tools::Tool;
 
-pub(crate) struct Biome;
+/// A compatible Biome, running from the root of a repository.
+pub(crate) struct Biome {
+    root: PathBuf,
+    executable: PathBuf,
+}
 
 impl Biome {
-    pub(crate) fn verify(root: &Path) -> Result<Option<PathBuf>, Box<dyn Error>> {
-        if let Some(executable) = Self::executable(root)? {
-            return Ok(Some(executable));
+    /// The files Biome is given at once.
+    const CHUNK: usize = 64;
+
+    /// The Biome that applies to the repository at `root`, if one is compatible.
+    pub(crate) fn find(root: &Path) -> Result<Option<Self>, Box<dyn Error>> {
+        Ok(
+            ToolManager::resolve(Tool::Biome, Some(root))?.map(|tool| Self {
+                root: root.to_path_buf(),
+                executable: tool.path().to_path_buf(),
+            }),
+        )
+    }
+
+    /// Like `find`, after offering to install Biome when none is compatible.
+    pub(crate) fn require(root: &Path) -> Result<Option<Self>, Box<dyn Error>> {
+        if let Some(biome) = Self::find(root)? {
+            return Ok(Some(biome));
         }
 
         eprintln!("standardizer: aucune version compatible de Biome trouvée");
@@ -26,30 +43,20 @@ impl Biome {
 
         eprintln!("standardizer: Biome >= {} requis", minimum_version,);
 
-        if io::stdin().is_terminal() && io::stdout().is_terminal() {
+        if cli::is_interactive() {
             let managed_version = BiomeInstallation::managed_version()?;
 
-            print!(
+            if cli::confirm(&format!(
                 "Installer Biome {} avec Standardizer maintenant ? [y/N] ",
                 managed_version,
-            );
-
-            io::stdout().flush()?;
-
-            let mut answer = String::new();
-
-            io::stdin().read_line(&mut answer)?;
-
-            let accepted = matches!(
-                answer.trim().to_ascii_lowercase().as_str(),
-                "y" | "yes" | "o" | "oui",
-            );
-
-            if accepted {
+            ))? {
                 let executable = ToolManager::install(Tool::Biome)?;
 
-                if Self::verify_executable(&executable)? {
-                    return Ok(Some(executable));
+                if BiomeInstallation::is_compatible(&executable)? {
+                    return Ok(Some(Self {
+                        root: root.to_path_buf(),
+                        executable,
+                    }));
                 }
 
                 return Err("Biome was installed but could not be verified".into());
@@ -66,8 +73,7 @@ impl Biome {
 
     /// Reports non-conforming files without modifying them.
     pub(crate) fn check(
-        root: &Path,
-        executable: &Path,
+        &self,
         files: &[&Path],
         mut execute: impl FnMut(&mut Command, &[&Path]) -> Result<bool, Box<dyn Error>>,
     ) -> Result<bool, Box<dyn Error>> {
@@ -77,8 +83,8 @@ impl Biome {
 
         let mut passed = true;
 
-        for chunk in files.chunks(64) {
-            let mut command = Self::check_command(executable, root);
+        for chunk in files.chunks(Self::CHUNK) {
+            let mut command = self.check_command();
 
             command.arg("--");
             passed &= execute(&mut command, chunk)?;
@@ -91,16 +97,12 @@ impl Biome {
     /// its exclusions apply and its errors are reported: standard input does
     /// neither.
     pub(crate) fn project(
-        root: &Path,
-        executable: &Path,
+        &self,
         path: &Path,
         content: &[u8],
         projected: bool,
     ) -> Result<ToolProjection, Box<dyn Error>> {
-        let check = Self::check_command(executable, root)
-            .arg("--")
-            .arg(path)
-            .output()?;
+        let check = self.check_command().arg("--").arg(path).output()?;
         let report = String::from_utf8_lossy(&check.stderr);
 
         if check.status.success() {
@@ -108,27 +110,43 @@ impl Biome {
                 return Ok(ToolProjection::unchanged(true));
             }
 
-            let structured = Self::check_command(executable, root)
+            let structured = self
+                .check_command()
                 .arg("--reporter=json")
                 .arg("--")
                 .arg(path)
                 .output()?;
 
-            if structured.status.success() && Self::no_files_processed(&structured.stdout) {
-                return Ok(ToolProjection::unchanged(true));
+            if !structured.status.success() {
+                eprintln!(
+                    "standardizer: cannot determine Biome eligibility for {}",
+                    path.display()
+                );
+
+                return Ok(ToolProjection::unchanged(false));
+            }
+
+            match Self::no_files_processed(&structured.stdout) {
+                Some(true) => return Ok(ToolProjection::unchanged(true)),
+                Some(false) => {}
+                None => {
+                    eprintln!("standardizer: invalid Biome report for {}", path.display());
+
+                    return Ok(ToolProjection::unchanged(false));
+                }
             }
         }
 
         let mut argument = OsString::from("--stdin-file-path=");
         argument.push(path);
-        let mut command = Command::new(executable);
+        let mut command = Command::new(&self.executable);
 
         command
-            .current_dir(root)
+            .current_dir(&self.root)
             .args(["check", "--write", "--files-ignore-unknown=true"])
             .arg(argument);
 
-        let output = FormatterProcess::pipe(&mut command, content)?;
+        let output = run_formatter(&mut command, content)?;
 
         if !output.status.success() || (output.stdout.is_empty() && !content.is_empty()) {
             eprintln!(
@@ -158,26 +176,18 @@ impl Biome {
         Ok(ToolProjection::unchanged(check.status.success()))
     }
 
-    /// Whether published results have no remaining error.
-    pub(crate) fn validate(root: &Path, files: &[&Path]) -> Result<bool, Box<dyn Error>> {
-        Self::validate_with(root, files, None)
-    }
-
-    pub(crate) fn validate_with(
+    /// Whether published results have no remaining error. `known` spares
+    /// resolving Biome again when it is already at hand.
+    pub(crate) fn validate(
         root: &Path,
         files: &[&Path],
-        executable: Option<&Path>,
+        known: Option<&Self>,
     ) -> Result<bool, Box<dyn Error>> {
         let routing = routing::load()?;
         let files: Vec<&Path> = files
             .iter()
             .copied()
-            .filter(|path| {
-                routing
-                    .tools(path)
-                    .into_iter()
-                    .any(|tool| tool == Tool::Biome)
-            })
+            .filter(|path| routing.tools(path).contains(&Tool::Biome))
             .collect();
 
         if files.is_empty() {
@@ -186,20 +196,21 @@ impl Biome {
 
         let resolved;
 
-        let executable = match executable {
-            Some(executable) => executable,
+        let biome = match known {
+            Some(biome) => biome,
             None => {
-                resolved = Self::executable(root)?
-                    .ok_or("compatible Biome is required but unavailable")?;
+                resolved =
+                    Self::find(root)?.ok_or("compatible Biome is required but unavailable")?;
 
-                resolved.as_path()
+                &resolved
             }
         };
 
         let mut passed = true;
 
-        for chunk in files.chunks(64) {
-            passed &= Self::check_command(executable, root)
+        for chunk in files.chunks(Self::CHUNK) {
+            passed &= biome
+                .check_command()
                 .arg("--")
                 .args(chunk)
                 .status()?
@@ -209,39 +220,23 @@ impl Biome {
         Ok(passed)
     }
 
-    fn no_files_processed(report: &[u8]) -> bool {
-        let Ok(report) = serde_json::from_slice::<serde_json::Value>(report) else {
-            return false;
-        };
+    fn no_files_processed(report: &[u8]) -> Option<bool> {
+        let report = serde_json::from_slice::<serde_json::Value>(report).ok()?;
+        let summary = report.get("summary")?;
+        let changed = summary.get("changed")?.as_u64()?;
+        let unchanged = summary.get("unchanged")?.as_u64()?;
 
-        report
-            .get("summary")
-            .and_then(|summary| summary.get("changed"))
-            .and_then(serde_json::Value::as_u64)
-            == Some(0)
-            && report
-                .get("summary")
-                .and_then(|summary| summary.get("unchanged"))
-                .and_then(serde_json::Value::as_u64)
-                == Some(0)
+        Some(changed == 0 && unchanged == 0)
     }
 
-    fn check_command(executable: &Path, root: &Path) -> Command {
-        let mut command = Command::new(executable);
+    fn check_command(&self) -> Command {
+        let mut command = Command::new(&self.executable);
 
-        command.current_dir(root).args([
+        command.current_dir(&self.root).args([
             "check",
             "--files-ignore-unknown=true",
             "--no-errors-on-unmatched",
         ]);
         command
-    }
-
-    fn executable(root: &Path) -> Result<Option<PathBuf>, Box<dyn Error>> {
-        Ok(ToolManager::resolve(Tool::Biome, Some(root))?.map(|tool| tool.path().to_path_buf()))
-    }
-
-    fn verify_executable(executable: &Path) -> Result<bool, Box<dyn Error>> {
-        BiomeInstallation::is_compatible(executable)
     }
 }

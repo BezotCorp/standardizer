@@ -3,9 +3,7 @@ use std::{error::Error, path::Path};
 use crate::{
     configuration::{RepositoryConfiguration, Resolved, RustProperties},
     project_file::RepositoryPath,
-    rust_projects::{
-        CargoTopology, RustContext, RustResolution, RustVersion, TomlProperty, ToolchainVersion,
-    },
+    rust_projects::{CargoTopology, RustContext, RustResolution, RustVersion, TomlProperty},
 };
 
 /// Checks the conventions packages will actually have once corrected, whether
@@ -82,7 +80,7 @@ impl EffectiveConventions {
             // Native Rustup selection may differ between project directories.
             let installed = toolchain_versions
                 .entry(key)
-                .or_insert_with(|| ToolchainVersion::of(&context));
+                .or_insert_with(|| context.rust_version());
 
             let toolchain_name = selected.as_deref().unwrap_or("native");
             let toolchain_origin = toolchain.as_ref().map_or_else(
@@ -90,24 +88,25 @@ impl EffectiveConventions {
                 Resolved::provenance,
             );
 
-            let Some(installed) = installed.as_ref() else {
-                continue;
+            let older_than = |minimum: &RustVersion| {
+                installed.as_ref().map_or_else(
+                    || {
+                        selected
+                            .as_deref()
+                            .is_some_and(|channel| minimum.exceeds_channel(channel))
+                    },
+                    |installed| installed < minimum,
+                )
             };
 
-            if required
-                .as_ref()
-                .is_some_and(|required| installed < required)
-            {
+            if required.as_ref().is_some_and(older_than) {
                 return Err(format!(
                     "{name}: toolchain {toolchain_name} ({toolchain_origin}) does not support edition {edition} ({edition_origin})"
                 )
                 .into());
             }
 
-            if declared
-                .as_ref()
-                .is_some_and(|declared| installed < declared)
-            {
+            if declared.as_ref().is_some_and(older_than) {
                 return Err(format!(
                     "{name}: toolchain {toolchain_name} ({toolchain_origin}) is older than rust_version {} ({})",
                     version.unwrap_or_default(),

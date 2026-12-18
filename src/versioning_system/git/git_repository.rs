@@ -1,7 +1,8 @@
 use std::{
     error::Error,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::{self, OpenOptions, TryLockError},
+    io::ErrorKind,
     path::{Path, PathBuf},
     process::Command,
     thread,
@@ -10,7 +11,7 @@ use std::{
 
 use crate::{
     configuration::DeletionPolicy,
-    project_file::{FileEntity, FileLocation, ProjectFile},
+    project_file::ProjectFile,
     transactions::{ContentDigest, TransactionEntry},
     versioning_system::{
         GitFileMode, GitIndexEntry, GitObjectId, GitVersioning, StagingRequest, Versioning,
@@ -32,19 +33,8 @@ impl GitRepository {
             return Err("cannot find Git repository".into());
         }
 
-        let mut bytes = output.stdout;
-
-        if bytes.last() == Some(&b'\n') {
-            bytes.pop();
-
-            #[cfg(windows)]
-            if bytes.last() == Some(&b'\r') {
-                bytes.pop();
-            }
-        }
-
         Ok(Self {
-            root: PathBuf::from(Self::os_string(bytes)?),
+            root: PathBuf::from(Self::os_string(Self::without_line_ending(output.stdout))?),
         })
     }
 
@@ -63,38 +53,16 @@ impl GitRepository {
 
     /// Resolves the local exclusions file, including linked worktrees.
     pub(crate) fn exclude_path(&self) -> Result<PathBuf, Box<dyn Error>> {
-        let mut bytes = Self::output(self.git().args([
+        Self::path_output(self.git().args([
             "rev-parse",
             "--path-format=absolute",
             "--git-path",
             "info/exclude",
-        ]))?;
-
-        if bytes.last() == Some(&b'\n') {
-            bytes.pop();
-
-            #[cfg(windows)]
-            if bytes.last() == Some(&b'\r') {
-                bytes.pop();
-            }
-        }
-
-        Ok(PathBuf::from(Self::os_string(bytes)?))
+        ]))
     }
 
     pub(crate) fn fix_lock(&self) -> Result<fs::File, Box<dyn Error>> {
-        let mut bytes = Self::output(self.git().args(["rev-parse", "--absolute-git-dir"]))?;
-
-        if bytes.last() == Some(&b'\n') {
-            bytes.pop();
-
-            #[cfg(windows)]
-            if bytes.last() == Some(&b'\r') {
-                bytes.pop();
-            }
-        }
-
-        let directory = PathBuf::from(Self::os_string(bytes)?);
+        let directory = Self::path_output(self.git().args(["rev-parse", "--absolute-git-dir"]))?;
 
         let file = OpenOptions::new()
             .read(true)
@@ -176,6 +144,55 @@ impl GitRepository {
         Ok(output.stdout)
     }
 
+    /// The path a command prints on its single output line.
+    fn path_output(command: &mut Command) -> Result<PathBuf, Box<dyn Error>> {
+        Ok(PathBuf::from(Self::os_string(Self::without_line_ending(
+            Self::output(command)?,
+        ))?))
+    }
+
+    fn without_line_ending(mut bytes: Vec<u8>) -> Vec<u8> {
+        if bytes.last() == Some(&b'\n') {
+            bytes.pop();
+
+            #[cfg(windows)]
+            if bytes.last() == Some(&b'\r') {
+                bytes.pop();
+            }
+        }
+
+        bytes
+    }
+
+    /// The records of an NUL-separated Git listing.
+    fn records(listing: &[u8]) -> impl Iterator<Item = &[u8]> {
+        listing
+            .split(|byte| *byte == 0)
+            .filter(|record| !record.is_empty())
+    }
+
+    /// The staged entries of `paths`, as listed by `git ls-files --stage -z`.
+    fn staged_listing(
+        &self,
+        paths: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> Result<Vec<u8>, Box<dyn Error>> {
+        Self::output(
+            self.git()
+                .args(["ls-files", "--stage", "-z", "--"])
+                .args(paths),
+        )
+    }
+
+    /// Splits a staged record into its `mode object stage` header and its path.
+    fn split_staged_record(record: &[u8]) -> Result<(&str, &[u8]), Box<dyn Error>> {
+        let tab = record
+            .iter()
+            .position(|byte| *byte == b'\t')
+            .ok_or("invalid Git index entry")?;
+
+        Ok((std::str::from_utf8(&record[..tab])?, &record[tab + 1..]))
+    }
+
     #[cfg(unix)]
     fn os_string(bytes: Vec<u8>) -> Result<OsString, Box<dyn Error>> {
         use std::os::unix::ffi::OsStringExt;
@@ -188,20 +205,15 @@ impl GitRepository {
     }
 
     fn hash(&self, path: &Path) -> Result<GitObjectId, Box<dyn Error>> {
-        let mut bytes = Self::output(self.git().arg("hash-object").arg("--").arg(path))?;
+        let bytes = Self::output(self.git().arg("hash-object").arg("--").arg(path))?;
 
-        if bytes.last() == Some(&b'\n') {
-            bytes.pop();
-        }
-
-        Ok(GitObjectId::new(Self::os_string(bytes)?))
+        Ok(GitObjectId::new(Self::os_string(
+            Self::without_line_ending(bytes),
+        )?))
     }
 
     fn project_file(&self, path: PathBuf, versioning: GitVersioning) -> ProjectFile {
-        ProjectFile::new(
-            self.root.clone(),
-            FileEntity::new(FileLocation::Local(path), Some(Versioning::Git(versioning))),
-        )
+        ProjectFile::new(path, Versioning::Git(versioning))
     }
 
     fn index_files(&self) -> Result<Vec<ProjectFile>, Box<dyn Error>> {
@@ -209,23 +221,11 @@ impl GitRepository {
     }
 
     fn index_files_of(&self, path: &Path) -> Result<Vec<ProjectFile>, Box<dyn Error>> {
-        let entries = Self::output(
-            self.git()
-                .args(["ls-files", "--stage", "-z", "--"])
-                .arg(path),
-        )?;
+        let entries = self.staged_listing([path])?;
         let mut files = Vec::new();
 
-        for record in entries
-            .split(|byte| *byte == 0)
-            .filter(|record| !record.is_empty())
-        {
-            let tab = record
-                .iter()
-                .position(|byte| *byte == b'\t')
-                .ok_or("invalid Git index entry")?;
-
-            let metadata = std::str::from_utf8(&record[..tab])?;
+        for record in Self::records(&entries) {
+            let (metadata, path) = Self::split_staged_record(record)?;
             let mut fields = metadata.split(' ');
 
             let mode = fields.next().ok_or("missing Git mode")?;
@@ -239,7 +239,7 @@ impl GitRepository {
             }
 
             let mode = GitFileMode::parse(mode).ok_or("unsupported Git file mode")?;
-            let path = PathBuf::from(Self::os_string(record[tab + 1..].to_vec())?);
+            let path = PathBuf::from(Self::os_string(path.to_vec())?);
 
             files.push(self.project_file(
                 path,
@@ -248,10 +248,6 @@ impl GitRepository {
         }
 
         Ok(files)
-    }
-
-    fn untracked_file(&self, path: PathBuf, ignored: bool) -> ProjectFile {
-        self.project_file(path, GitVersioning::untracked(ignored))
     }
 
     pub(crate) fn candidates(&self) -> Result<Vec<ProjectFile>, Box<dyn Error>> {
@@ -270,7 +266,7 @@ impl GitRepository {
                 continue;
             }
 
-            let Ok(metadata) = fs::symlink_metadata(file.absolute_path()) else {
+            let Ok(metadata) = fs::symlink_metadata(self.root.join(file.path())) else {
                 continue;
             };
 
@@ -312,7 +308,7 @@ impl GitRepository {
 
             let path = PathBuf::from(Self::os_string(record.to_vec())?);
 
-            files.push(self.untracked_file(path, false));
+            files.push(self.project_file(path, GitVersioning::untracked(false)));
         }
 
         Ok(files)
@@ -336,12 +332,14 @@ impl GitRepository {
             match fs::symlink_metadata(&directory) {
                 Ok(metadata) if metadata.is_dir() => {}
                 Ok(_) => return Ok(false),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
                 Err(error) => return Err(error.into()),
             }
 
-            if fs::symlink_metadata(directory.join(".git")).is_ok() {
-                return Ok(false);
+            match fs::symlink_metadata(directory.join(".git")) {
+                Ok(_) => return Ok(false),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
             }
         }
 
@@ -355,13 +353,13 @@ impl GitRepository {
 
         match fs::symlink_metadata(self.root.join(path)) {
             Ok(metadata) => Ok(metadata.is_file()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
             Err(error) => Err(error.into()),
         }
     }
 
     fn index_matches(&self, file: &ProjectFile) -> Result<bool, Box<dyn Error>> {
-        if file.project_path() != self.root() || !file.is_tracked() {
+        if !file.is_tracked() {
             return Ok(false);
         }
 
@@ -369,15 +367,8 @@ impl GitRepository {
             return Ok(false);
         };
 
-        let entries = Self::output(
-            self.git()
-                .args(["ls-files", "--stage", "-z", "--"])
-                .arg(file.path()),
-        )?;
-
-        let mut records = entries
-            .split(|byte| *byte == 0)
-            .filter(|record| !record.is_empty());
+        let entries = self.staged_listing([file.path()])?;
+        let mut records = Self::records(&entries);
 
         let Some(record) = records.next() else {
             return Ok(false);
@@ -387,11 +378,7 @@ impl GitRepository {
             return Ok(false);
         }
 
-        let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
-            return Err("invalid Git index entry".into());
-        };
-
-        let metadata = std::str::from_utf8(&record[..tab])?;
+        let (metadata, path) = Self::split_staged_record(record)?;
         let mut fields = metadata.split(' ');
 
         let mode = fields.next();
@@ -401,7 +388,7 @@ impl GitRepository {
         Ok(mode == Some(entry.mode().as_str())
             && blob.map(OsString::from).map(GitObjectId::new).as_ref() == Some(entry.object_id())
             && stage == Some("0")
-            && Self::os_string(record[tab + 1..].to_vec())? == file.path())
+            && Self::os_string(path.to_vec())? == file.path())
     }
 
     fn regular_file_matches(&self, file: &ProjectFile) -> Result<bool, Box<dyn Error>> {
@@ -413,40 +400,8 @@ impl GitRepository {
             return Ok(false);
         }
 
-        let absolute = file.absolute_path();
-
-        let metadata = match fs::symlink_metadata(&absolute) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(false);
-            }
-            Err(error) => return Err(error.into()),
-        };
-
-        if !metadata.is_file() {
+        if !self.contains_file(file.path())? {
             return Ok(false);
-        }
-
-        let mut parent = file.path().parent();
-
-        while let Some(path) = parent {
-            if path.as_os_str().is_empty() {
-                break;
-            }
-
-            let metadata = match fs::symlink_metadata(self.root.join(path)) {
-                Ok(metadata) => metadata,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    return Ok(false);
-                }
-                Err(error) => return Err(error.into()),
-            };
-
-            if !metadata.is_dir() {
-                return Ok(false);
-            }
-
-            parent = path.parent();
         }
 
         let changes = Self::output(
@@ -499,11 +454,11 @@ impl GitRepository {
     }
 
     fn pending_deletions(&self, policy: DeletionPolicy) -> Result<Vec<PathBuf>, Box<dyn Error>> {
-        if policy.is_never() {
+        if !policy.stages_deletions() {
             return Ok(Vec::new());
         }
 
-        let isolated = policy.is_only_deletions_remaining();
+        let isolated = policy.requires_isolation();
         let output = Self::output(self.git().args([
             "status",
             "--porcelain=v1",
@@ -532,14 +487,7 @@ impl GitRepository {
             }
 
             if matches!((index, worktree), (b'?', b'?') | (b'!', b'!')) {
-                let path = PathBuf::from(Self::os_string(record[3..].to_vec())?);
-                let file = self.untracked_file(path, index == b'!');
-
-                if isolated
-                    && file
-                        .versioning_status()
-                        .is_some_and(VersioningStatus::is_untracked)
-                {
+                if isolated && VersioningStatus::not_tracked(index == b'!').is_untracked() {
                     return Ok(Vec::new());
                 }
 
@@ -570,22 +518,14 @@ impl GitRepository {
             return Ok(());
         }
 
-        let original_entries = Self::output(
-            self.git()
-                .args(["ls-files", "--stage", "-z", "--"])
-                .args(&deletions),
-        )?;
+        let original_entries = self.staged_listing(&deletions)?;
 
         let staged = Self::update_index(|| {
             if self.pending_deletions(policy)? != deletions {
                 return Ok(None);
             }
 
-            let current_entries = Self::output(
-                self.git()
-                    .args(["ls-files", "--stage", "-z", "--"])
-                    .args(&deletions),
-            )?;
+            let current_entries = self.staged_listing(&deletions)?;
 
             if current_entries != original_entries {
                 return Ok(None);
@@ -593,7 +533,7 @@ impl GitRepository {
 
             for path in &deletions {
                 match fs::symlink_metadata(self.root.join(path)) {
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
                     Err(error) => return Err(error.into()),
                     Ok(_) => return Ok(None),
                 }
@@ -723,33 +663,39 @@ impl GitRepository {
     /// Removes tracked local files without deleting their working-tree content.
     /// Every retry revalidates the exact index entries initially selected.
     pub(crate) fn untrack(&self, path: &Path) -> Result<(), Box<dyn Error>> {
-        let original = self.index_files_of(path)?;
-
-        for file in original {
-            let path = file.path().to_path_buf();
-            let observed = file.git_index_entry().cloned();
-
-            let removed = Self::update_index(|| {
-                let current = self.index_entry(&path)?;
-
-                if current.is_none() {
-                    return Ok(None);
-                }
-
-                if current != observed {
-                    return Err(format!(
-                        "index entry changed before untracking {}",
-                        path.display()
-                    )
-                    .into());
-                }
-
-                Ok(Some(self.remove_from_index(std::slice::from_ref(&path))))
-            })?;
-
-            if removed {
-                eprintln!("standardizer: removed {} from Git tracking", path.display());
+        for file in self.index_files_of(path)? {
+            if let Some(observed) = file.git_index_entry() {
+                self.untrack_observed(file.path(), observed)?;
             }
+        }
+
+        Ok(())
+    }
+
+    /// Removes only the index entry that the caller observed.
+    pub(crate) fn untrack_observed(
+        &self,
+        path: &Path,
+        observed: &GitIndexEntry,
+    ) -> Result<(), Box<dyn Error>> {
+        let removed = Self::update_index(|| {
+            let current = self.index_entry(path)?;
+
+            let Some(current) = current else {
+                return Ok(None);
+            };
+
+            if &current != observed {
+                return Err(
+                    format!("index entry changed before untracking {}", path.display()).into(),
+                );
+            }
+
+            Ok(Some(self.remove_from_index(&[path.to_path_buf()])))
+        })?;
+
+        if removed {
+            eprintln!("standardizer: removed {} from Git tracking", path.display());
         }
 
         Ok(())

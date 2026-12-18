@@ -22,8 +22,4 @@ impl VersioningStatus {
     pub(crate) fn is_untracked(self) -> bool {
         self == Self::Untracked
     }
-
-    pub(crate) fn is_ignored(self) -> bool {
-        self == Self::Ignored
-    }
 }

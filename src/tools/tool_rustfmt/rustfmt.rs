@@ -1,21 +1,81 @@
 use std::{
     collections::{BTreeMap, btree_map},
     error::Error,
-    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::Command,
 };
 
 use crate::{
+    cli,
     rust_projects::{RustContext, RustPlan},
     tools::{
-        FormatterProcess, ProjectedConfigurations, RustfmtInstallation, ToolManager, ToolProjection,
+        ProjectedConfigurations, RustfmtInstallation, ToolManager, ToolProjection, run_formatter,
     },
+    transactions::PlannedChange,
 };
 
-pub(crate) struct Rustfmt;
+/// The Rustfmt executables found, by project directory and toolchain.
+type Executables = BTreeMap<(PathBuf, Option<String>), Option<PathBuf>>;
 
-impl Rustfmt {
+/// Rustfmt, run for the files of a repository.
+pub(crate) struct Rustfmt<'a> {
+    root: &'a Path,
+    plan: &'a RustPlan<'a>,
+    executables: Executables,
+    /// The configuration files a projection corrects, `None` when it deletes one.
+    configurations: BTreeMap<PathBuf, Option<Vec<u8>>>,
+    projection: ProjectedConfigurations,
+}
+
+impl<'a> Rustfmt<'a> {
+    /// The configuration files Rustfmt reads, by order of precedence.
+    pub(crate) const CONFIGURATION_FILES: [&str; 2] = [".rustfmt.toml", "rustfmt.toml"];
+
+    /// Rustfmt as it runs on the files as they are.
+    pub(crate) fn checking(root: &'a Path, plan: &'a RustPlan<'a>) -> Self {
+        Self {
+            root,
+            plan,
+            executables: Executables::new(),
+            configurations: BTreeMap::new(),
+            projection: ProjectedConfigurations::none(),
+        }
+    }
+
+    /// Rustfmt as it runs on the files once the `native` corrections, which may
+    /// change its own configuration, are published.
+    pub(crate) fn projecting(
+        root: &'a Path,
+        plan: &'a RustPlan<'a>,
+        native: &[PlannedChange],
+    ) -> Result<Self, Box<dyn Error>> {
+        let configurations = native
+            .iter()
+            .filter(|change| {
+                change.path().file_name().is_some_and(|name| {
+                    Self::CONFIGURATION_FILES
+                        .iter()
+                        .any(|configuration| name == *configuration)
+                })
+            })
+            .map(|change| {
+                (
+                    change.path().to_path_buf(),
+                    change.after().map(|content| content.to_vec()),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let projection = ProjectedConfigurations::prepare(root, &configurations)?;
+
+        Ok(Self {
+            root,
+            plan,
+            executables: Executables::new(),
+            configurations,
+            projection,
+        })
+    }
+
     fn resolve(context: &RustContext) -> Result<Option<PathBuf>, Box<dyn Error>> {
         if let Some(toolchain) = context.toolchain() {
             // The first `rustfmt` in PATH may ignore the toolchain selection.
@@ -42,34 +102,25 @@ impl Rustfmt {
         eprintln!("Install Rustfmt using `standardizer tools install rustfmt`");
         eprintln!("Rustup is required: https://rustup.rs/");
 
-        if io::stdin().is_terminal() && io::stdout().is_terminal() {
-            print!("Install Rustfmt for the active Rust toolchain? [y/N] ");
-            io::stdout().flush()?;
+        if cli::is_interactive()
+            && cli::confirm("Install Rustfmt for the active Rust toolchain? [y/N] ")?
+        {
+            RustfmtInstallation::install_in(context)?;
 
-            let mut answer = String::new();
-            io::stdin().read_line(&mut answer)?;
-
-            if matches!(
-                answer.trim().to_ascii_lowercase().as_str(),
-                "y" | "yes" | "o" | "oui",
-            ) {
-                RustfmtInstallation::install_in(context)?;
-
-                if let Some(tool) = ToolManager::resolve_rustfmt(context)? {
-                    return Ok(Some(tool.path().to_path_buf()));
-                }
-
-                return Err("Rustfmt was installed but is unavailable in PATH".into());
+            if let Some(tool) = ToolManager::resolve_rustfmt(context)? {
+                return Ok(Some(tool.path().to_path_buf()));
             }
+
+            return Err("Rustfmt was installed but is unavailable in PATH".into());
         }
 
         Ok(None)
     }
 
-    fn resolve_cached<'a>(
+    fn resolve_cached<'e>(
         context: &RustContext,
-        executables: &'a mut BTreeMap<(PathBuf, Option<String>), Option<PathBuf>>,
-    ) -> Result<Option<&'a Path>, Box<dyn Error>> {
+        executables: &'e mut Executables,
+    ) -> Result<Option<&'e Path>, Box<dyn Error>> {
         let key = (
             context.directory().to_path_buf(),
             context.toolchain().map(str::to_owned),
@@ -86,24 +137,20 @@ impl Rustfmt {
     /// Formats `content` in memory. Rustfmt first checks the file itself, so
     /// that its own exclusions apply.
     pub(crate) fn project(
-        root: &Path,
-        plan: &RustPlan<'_>,
+        &mut self,
         path: &Path,
         content: &[u8],
         projected: bool,
-        executables: &mut BTreeMap<(PathBuf, Option<String>), Option<PathBuf>>,
-        projected_configurations: &BTreeMap<PathBuf, Option<Vec<u8>>>,
-        projected_files: &ProjectedConfigurations,
     ) -> Result<ToolProjection, Box<dyn Error>> {
-        let context = plan.context(root, path);
-        let Some(executable) = Self::resolve_cached(&context, executables)? else {
+        let root = self.root;
+        let context = self.plan.context(root, path);
+        let Some(executable) = Self::resolve_cached(&context, &mut self.executables)? else {
             // An administered toolchain that cannot run leaves the file
             // unverified; a merely missing optional tool does not.
             return Ok(ToolProjection::unchanged(context.toolchain().is_none()));
         };
-        let configuration = Self::projected_configuration(root, path, projected_configurations);
-
-        let native_configuration = Self::configuration(root, path);
+        let configuration = Self::configuration(root, path, &self.configurations);
+        let native_configuration = Self::configuration(root, path, &BTreeMap::new());
 
         // Native Rustfmt exclusions require the actual source path and
         // the original configuration directory. The projected edition
@@ -128,12 +175,12 @@ impl Rustfmt {
         if let Some(configuration) = configuration.as_deref() {
             command
                 .arg("--config-path")
-                .arg(projected_files.resolve(configuration));
+                .arg(self.projection.resolve(configuration));
         }
 
         command.args(["--emit", "stdout"]);
 
-        let output = FormatterProcess::pipe(&mut command, content)?;
+        let output = run_formatter(&mut command, content)?;
 
         if !output.status.success() || (output.stdout.is_empty() && !content.is_empty()) {
             eprintln!(
@@ -162,17 +209,18 @@ impl Rustfmt {
         command
     }
 
-    /// Resolves native and projected configurations using the same precedence.
-    fn projected_configuration(
+    /// The Rustfmt configuration applying to a file inside the repository. A
+    /// `corrections` entry stands for the file as it will be once published.
+    fn configuration(
         root: &Path,
         path: &Path,
-        projected: &BTreeMap<PathBuf, Option<Vec<u8>>>,
+        corrections: &BTreeMap<PathBuf, Option<Vec<u8>>>,
     ) -> Option<PathBuf> {
         path.ancestors().skip(1).find_map(|directory| {
-            [".rustfmt.toml", "rustfmt.toml"]
+            Self::CONFIGURATION_FILES
                 .into_iter()
                 .map(|name| directory.join(name))
-                .find(|candidate| match projected.get(candidate) {
+                .find(|candidate| match corrections.get(candidate) {
                     Some(content) => content.is_some(),
                     None => root.join(candidate).is_file(),
                 })
@@ -180,29 +228,17 @@ impl Rustfmt {
         })
     }
 
-    /// The Rustfmt configuration applying to a file inside the repository.
-    fn configuration(root: &Path, path: &Path) -> Option<PathBuf> {
-        path.ancestors().skip(1).find_map(|directory| {
-            [".rustfmt.toml", "rustfmt.toml"]
-                .into_iter()
-                .map(|name| root.join(directory).join(name))
-                .find(|candidate| candidate.is_file())
-        })
-    }
-
     /// Reports non-conforming files without modifying them.
     pub(crate) fn check(
-        root: &Path,
-        plan: &RustPlan<'_>,
+        &mut self,
         files: &[&Path],
         mut execute: impl FnMut(&mut Command, &[&Path]) -> Result<bool, Box<dyn Error>>,
     ) -> Result<bool, Box<dyn Error>> {
-        let mut executables: BTreeMap<(PathBuf, Option<String>), Option<PathBuf>> = BTreeMap::new();
         let mut passed = true;
 
         for path in files {
-            let context = plan.context(root, path);
-            let Some(executable) = Self::resolve_cached(&context, &mut executables)? else {
+            let context = self.plan.context(self.root, path);
+            let Some(executable) = Self::resolve_cached(&context, &mut self.executables)? else {
                 // An administered toolchain that cannot run leaves the file
                 // unverified; a merely missing optional tool does not.
                 passed &= context.toolchain().is_none();
@@ -213,7 +249,8 @@ impl Rustfmt {
 
             command.arg("--check");
 
-            if let Some(configuration) = Self::configuration(root, path) {
+            if let Some(configuration) = Self::configuration(self.root, path, &self.configurations)
+            {
                 command.arg("--config-path").arg(configuration);
             }
 

@@ -78,6 +78,34 @@ impl TomlProperty {
         Ok(())
     }
 
+    /// Writes `value` as `key` of the `target` table of the document, and removes
+    /// `key` from the `other` one: Cargo refuses it in both. Returns whether the
+    /// document changed.
+    pub(crate) fn place_exclusively(
+        document: &mut DocumentMut,
+        key: &str,
+        value: &str,
+        target: &str,
+        other: &str,
+    ) -> Result<bool, Box<dyn Error>> {
+        let redundant = Self::item(document, &[other, key]).is_some();
+        let conforming = Self::string(document, &[target, key]) == Some(value);
+
+        if conforming && !redundant {
+            return Ok(false);
+        }
+
+        if redundant {
+            Self::table(document, &[other])?.remove(key);
+        }
+
+        if !conforming {
+            Self::set_string(document, &[target], key, value)?;
+        }
+
+        Ok(true)
+    }
+
     /// Writes `package.<key>.workspace = true`.
     pub(crate) fn set_inherited(
         document: &mut DocumentMut,

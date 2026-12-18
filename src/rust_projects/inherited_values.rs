@@ -8,7 +8,7 @@ use toml_edit::{Array, DocumentMut, InlineTable, Item, TableLike, Value};
 use crate::{
     configuration::Resolved,
     project_file::RepositoryPath,
-    rust_projects::{CargoTopology, TomlProperty},
+    rust_projects::{CargoManifest, CargoTopology, TomlProperty},
 };
 
 /// Writes into a package leaving its workspace the values it inherited from it,
@@ -18,13 +18,6 @@ pub(crate) struct InheritedValues;
 impl InheritedValues {
     /// Package properties holding a path relative to the manifest declaring them.
     const PATHS: [&str; 2] = ["license-file", "readme"];
-    const DEPENDENCIES: [&str; 5] = [
-        "dependencies",
-        "dev-dependencies",
-        "dev_dependencies",
-        "build-dependencies",
-        "build_dependencies",
-    ];
 
     pub(crate) fn materialize(
         topology: &mut CargoTopology,
@@ -44,7 +37,7 @@ impl InheritedValues {
             .into());
         };
 
-        let up = Self::relative_directory(directory, source);
+        let up = Self::relative_directory(directory, source)?;
         let manifest = topology.manifest_mut(directory)?;
         let document = manifest.document_mut()?;
         let mut written = Vec::new();
@@ -120,34 +113,20 @@ impl InheritedValues {
             return Err(format!("unsupported source workspace resolver {resolver}").into());
         }
 
-        let target = if TomlProperty::item(document, &["workspace"]).is_some() {
-            "workspace"
+        let (target, other) = if TomlProperty::item(document, &["workspace"]).is_some() {
+            ("workspace", "package")
         } else {
-            "package"
+            ("package", "workspace")
         };
 
-        let other = if target == "workspace" {
-            "package"
-        } else {
-            "workspace"
-        };
-
-        let redundant = TomlProperty::item(document, &[other, "resolver"]).is_some();
-
-        if redundant {
-            TomlProperty::table(document, &[other])?.remove("resolver");
-        }
-
-        if redundant || TomlProperty::string(document, &[target, "resolver"]) != Some(resolver) {
-            TomlProperty::set_string(document, &[target], "resolver", resolver)?;
-
+        if TomlProperty::place_exclusively(document, "resolver", resolver, target, other)? {
             written.push("resolver".to_owned());
         }
 
         Ok(())
     }
 
-    fn relative_directory(from: &Path, to: &Path) -> String {
+    fn relative_directory(from: &Path, to: &Path) -> Result<String, Box<dyn Error>> {
         let from: Vec<_> = from.components().collect();
         let to: Vec<_> = to.components().collect();
 
@@ -160,11 +139,19 @@ impl InheritedValues {
         let mut relative = "../".repeat(from.len() - common);
 
         for component in &to[common..] {
-            relative.push_str(&component.as_os_str().to_string_lossy());
+            let component = component.as_os_str().to_str().ok_or_else(|| {
+                format!(
+                    "cannot represent inherited Cargo path from {} to {}",
+                    from.iter().collect::<std::path::PathBuf>().display(),
+                    to.iter().collect::<std::path::PathBuf>().display(),
+                )
+            })?;
+
+            relative.push_str(component);
             relative.push('/');
         }
 
-        relative
+        Ok(relative)
     }
 
     /// Root-only Cargo configuration becomes effective in the
@@ -272,6 +259,15 @@ impl InheritedValues {
                             .iter()
                             .zip(right.iter())
                             .all(|(left, right)| tables(left, right))
+                }
+                (Item::ArrayOfTables(left), Item::Value(Value::Array(right)))
+                | (Item::Value(Value::Array(right)), Item::ArrayOfTables(left)) => {
+                    left.len() == right.len()
+                        && left.iter().zip(right.iter()).all(|(left, right)| {
+                            right
+                                .as_inline_table()
+                                .is_some_and(|right| tables(left, right))
+                        })
                 }
                 _ => false,
             }
@@ -425,7 +421,7 @@ impl InheritedValues {
         up: Option<&str>,
         written: &mut Vec<String>,
     ) -> Result<(), Box<dyn Error>> {
-        for kind in Self::DEPENDENCIES {
+        for kind in CargoManifest::DEPENDENCY_KINDS {
             let Some(table) = scope.get_mut(kind).and_then(Item::as_table_like_mut) else {
                 continue;
             };

@@ -8,6 +8,7 @@ pub(crate) struct ToolchainFile;
 impl ToolchainFile {
     pub(crate) const PREFERRED_NAME: &str = "rust-toolchain.toml";
     pub(crate) const LEGACY_NAME: &str = "rust-toolchain";
+    pub(crate) const NAMES: [&str; 2] = [Self::LEGACY_NAME, Self::PREFERRED_NAME];
 
     pub(crate) fn channel(content: &str, legacy: bool) -> Result<Option<String>, Box<dyn Error>> {
         if legacy && Self::is_plain(content) {

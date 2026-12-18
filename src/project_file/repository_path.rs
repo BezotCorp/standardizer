@@ -26,9 +26,17 @@ impl RepositoryPath {
 
     pub(crate) fn display(path: &Path) -> String {
         if path.as_os_str().is_empty() {
-            ".".to_owned()
-        } else {
+            return ".".to_owned();
+        }
+
+        #[cfg(windows)]
+        {
             path.to_string_lossy().replace('\\', "/")
+        }
+
+        #[cfg(not(windows))]
+        {
+            path.to_string_lossy().into_owned()
         }
     }
 }

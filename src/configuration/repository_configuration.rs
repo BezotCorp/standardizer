@@ -1,5 +1,5 @@
 use crate::configuration::{
-    Authority, DeletionPolicy, DeveloperConfiguration, Resolved, RustProperties, Scope,
+    Authority, DeletionPolicy, Resolved, RustProperties, Scope, StandardizerDirectory,
     configuration_source::ConfigurationSource, settings::Settings,
 };
 use std::{
@@ -13,12 +13,10 @@ pub(crate) struct RepositoryConfiguration {
 }
 
 impl RepositoryConfiguration {
-    const TEAM_PATH: &str = ".standardizer/team.json";
-
     pub(crate) fn load(root: &Path) -> Result<Self, Box<dyn Error>> {
         let sources = [
-            (Authority::Team, Self::TEAM_PATH),
-            (Authority::Developer, DeveloperConfiguration::PATH),
+            (Authority::Team, StandardizerDirectory::TEAM_PATH),
+            (Authority::Developer, StandardizerDirectory::DEVELOPER_PATH),
         ]
         .into_iter()
         .map(|(authority, path)| {

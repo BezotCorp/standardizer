@@ -7,7 +7,6 @@ use std::{collections::BTreeMap, error::Error, path::PathBuf};
 
 #[derive(Debug, Default)]
 pub(crate) struct RustSettings {
-    declared: bool,
     properties: RustProperties,
     workspaces: BTreeMap<PathBuf, RustWorkspaceSettings>,
     projects: BTreeMap<PathBuf, RustProperties>,
@@ -62,27 +61,23 @@ impl RustSettings {
             None => None,
         };
 
-        let properties = RustProperties::parse(&object)?;
-
-        let declared = object.get("edition").is_some()
-            || object.get("toolchain").is_some()
-            || object.get("rust_version").is_some()
-            || object.get("resolver").is_some()
-            || !workspaces.is_empty()
-            || !projects.is_empty()
-            || standalone.as_ref().is_some_and(|paths| !paths.is_empty());
-
         Ok(Self {
-            declared,
-            properties,
+            properties: RustProperties::parse(&object)?,
             workspaces,
             projects,
             standalone,
         })
     }
 
+    /// Whether any Rust convention is written, at any level.
     pub(crate) fn declared(&self) -> bool {
-        self.declared
+        self.properties.declared()
+            || !self.workspaces.is_empty()
+            || !self.projects.is_empty()
+            || self
+                .standalone
+                .as_ref()
+                .is_some_and(|paths| !paths.is_empty())
     }
 
     pub(crate) fn properties(&self, scope: &Scope) -> Option<&RustProperties> {

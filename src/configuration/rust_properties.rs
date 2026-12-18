@@ -38,6 +38,18 @@ impl RustProperties {
         })
     }
 
+    /// Whether at least one convention is written.
+    pub(crate) fn declared(&self) -> bool {
+        [
+            &self.edition,
+            &self.toolchain,
+            &self.rust_version,
+            &self.resolver,
+        ]
+        .iter()
+        .any(|property| property.is_some())
+    }
+
     pub(crate) fn edition(&self) -> Option<&String> {
         self.edition.as_ref()
     }

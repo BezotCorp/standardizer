@@ -6,6 +6,8 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+use crate::durable_filesystem;
+
 /// A secondary thread removing exactly the files and directories the engine
 /// designates, in order. It decides nothing about the transaction.
 pub(crate) struct CleanupWorker {
@@ -29,7 +31,7 @@ impl CleanupWorker {
                 };
 
                 let removal = if metadata.file_type().is_dir() {
-                    crate::transactions::TransactionStore::sync_directory(&path)?;
+                    durable_filesystem::sync_directory(&path)?;
                     fs::remove_dir(&path)
                 } else {
                     fs::remove_file(&path)
@@ -40,7 +42,7 @@ impl CleanupWorker {
                         if metadata.file_type().is_dir()
                             && let Some(parent) = path.parent()
                         {
-                            crate::transactions::TransactionStore::sync_directory(parent)?;
+                            durable_filesystem::sync_directory(parent)?;
                         }
                     }
                     Err(error) if error.kind() == ErrorKind::NotFound => {}

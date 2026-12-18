@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::transactions::TransactionStore;
+use crate::durable_filesystem;
 
 /// Complete content prepared inside a persisted transaction entry.
 ///
@@ -35,7 +35,7 @@ impl TemporaryFile {
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.file_type().is_file() => {
                 fs::remove_file(&path)?;
-                TransactionStore::sync_directory(parent)?;
+                durable_filesystem::sync_directory(parent)?;
             }
             Ok(_) => {
                 return Err(io::Error::other(format!(
@@ -61,7 +61,7 @@ impl TemporaryFile {
         file.sync_all()?;
         drop(file);
 
-        TransactionStore::sync_directory(parent)?;
+        durable_filesystem::sync_directory(parent)?;
 
         Ok(Self { path })
     }
@@ -94,10 +94,10 @@ impl TemporaryFile {
             Err(error) => return Err(error),
         }
 
-        TransactionStore::sync_directory(destination_parent)?;
+        durable_filesystem::sync_directory(destination_parent)?;
 
         if source_parent != destination_parent {
-            TransactionStore::sync_directory(source_parent)?;
+            durable_filesystem::sync_directory(source_parent)?;
         }
 
         Ok(())

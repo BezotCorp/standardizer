@@ -1,7 +1,8 @@
 use crate::{
     configuration::RepositoryConfiguration,
     project_file::RepositoryPath,
-    rust_projects::{CargoManifest, MemberDirectories, MemberPatterns},
+    rust_projects::{CargoManifest, MemberDirectories, MemberPatterns, ToolchainFile},
+    tools::Rustfmt,
     versioning_system::GitRepository,
 };
 use std::{
@@ -20,10 +21,6 @@ pub(crate) struct RustLayout {
 }
 
 impl RustLayout {
-    const MANIFEST: &str = "Cargo.toml";
-    const TOOLCHAIN_FILES: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
-    const RUSTFMT_FILES: [&str; 2] = ["rustfmt.toml", ".rustfmt.toml"];
-
     /// Discovery starts with the repository inventory and declared paths.
     /// Native workspace members and local dependencies are then discovered
     /// without crossing repository boundaries.
@@ -42,9 +39,11 @@ impl RustLayout {
             };
             let directory = path.parent().unwrap_or(Path::new("")).to_path_buf();
 
-            if name == Self::MANIFEST {
+            if name == CargoManifest::FILE_NAME {
                 manifests.insert(directory);
-            } else if Self::TOOLCHAIN_FILES.contains(&name) || Self::RUSTFMT_FILES.contains(&name) {
+            } else if ToolchainFile::NAMES.contains(&name)
+                || Rustfmt::CONFIGURATION_FILES.contains(&name)
+            {
                 configurations.insert(path.to_path_buf());
             } else if path.extension().and_then(OsStr::to_str) == Some("rs") {
                 sources.insert(directory);
@@ -72,7 +71,7 @@ impl RustLayout {
                 continue;
             }
 
-            let path = directory.join(Self::MANIFEST);
+            let path = CargoManifest::path_in(&directory);
 
             if !repository.contains_file(&path)? {
                 continue;
@@ -123,7 +122,10 @@ impl RustLayout {
             .collect();
 
         for directory in ancestors {
-            for name in Self::TOOLCHAIN_FILES.iter().chain(&Self::RUSTFMT_FILES) {
+            for name in ToolchainFile::NAMES
+                .iter()
+                .chain(&Rustfmt::CONFIGURATION_FILES)
+            {
                 configurations.insert(directory.join(name));
             }
         }
@@ -138,7 +140,7 @@ impl RustLayout {
                     .map_err(|error| format!("{}: {error}", path.display()))?;
                 let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
 
-                if Self::TOOLCHAIN_FILES.contains(&name) {
+                if ToolchainFile::NAMES.contains(&name) {
                     layout.toolchain_files.insert(path, content);
                 } else {
                     layout.rustfmt_files.insert(path, content);

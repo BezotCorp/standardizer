@@ -1,10 +1,11 @@
 mod cli;
 mod configuration;
+mod durable_filesystem;
 mod goals;
 mod native_correction;
 mod project_file;
 mod routing;
-mod runnung_operation;
+mod running_operation;
 mod rust_projects;
 mod tools;
 mod tools_gui;

@@ -1,4 +1,4 @@
-use crate::configuration::DeletionPolicy;
+use crate::configuration::{ConfigurationObject, DeletionPolicy};
 use serde_json::Value;
 use std::error::Error;
 
@@ -9,29 +9,15 @@ pub(crate) struct VersioningSettings {
 
 impl VersioningSettings {
     pub(crate) fn parse(value: &Value) -> Result<Self, Box<dyn Error>> {
-        let object = value
-            .as_object()
-            .ok_or("'versioning' must be a JSON object")?;
-
-        for key in object.keys() {
-            if key != "automatic_deletions" {
-                return Err(format!("unknown configuration property 'versioning.{key}'").into());
-            }
-        }
-
-        let automatic_deletions = object
-            .get("automatic_deletions")
-            .map(|value| {
-                value.as_str().and_then(DeletionPolicy::parse).ok_or_else(|| {
-                    format!(
-                        "invalid value {value} for 'versioning.automatic_deletions': expected \"never\", \"only_deletions_remaining\" or \"always\""
-                    )
-                })
-            })
-            .transpose()?;
+        let object =
+            ConfigurationObject::parse("versioning", value, &["automatic_deletions"], &[])?;
 
         Ok(Self {
-            automatic_deletions,
+            automatic_deletions: object.parsed(
+                "automatic_deletions",
+                DeletionPolicy::parse,
+                DeletionPolicy::EXPECTED,
+            )?,
         })
     }
 

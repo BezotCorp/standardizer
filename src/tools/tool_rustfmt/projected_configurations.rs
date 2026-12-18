@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::configuration::StandardizerDirectory;
+
 /// Owns the temporary configurations used during a formatting projection.
 pub(crate) struct ProjectedConfigurations {
     directory: Option<PathBuf>,
@@ -12,16 +14,21 @@ pub(crate) struct ProjectedConfigurations {
 }
 
 impl ProjectedConfigurations {
+    /// No configuration is projected: every path resolves to itself.
+    pub(crate) fn none() -> Self {
+        Self {
+            directory: None,
+            files: BTreeMap::new(),
+        }
+    }
+
     pub(crate) fn prepare(
         root: &Path,
         configurations: &BTreeMap<PathBuf, Option<Vec<u8>>>,
     ) -> Result<Self, Box<dyn Error>> {
-        let directory = root.join(".standardizer/rustfmt-projection");
+        let directory = root.join(StandardizerDirectory::PROJECTION_PATH);
 
-        let mut projection = Self {
-            directory: None,
-            files: BTreeMap::new(),
-        };
+        let mut projection = Self::none();
 
         match fs::symlink_metadata(&directory) {
             Ok(metadata) if metadata.file_type().is_dir() => {

@@ -18,11 +18,9 @@ impl ToolManager {
     pub(crate) const MANAGED_TOOLS: [Tool; 2] = [Tool::Biome, Tool::Rustfmt];
 
     pub(crate) fn from_name(name: &str) -> Option<Tool> {
-        match name {
-            "biome" => Some(Tool::Biome),
-            "rustfmt" => Some(Tool::Rustfmt),
-            _ => None,
-        }
+        Self::MANAGED_TOOLS
+            .into_iter()
+            .find(|tool| tool.name() == name)
     }
 
     pub(crate) fn resolve(
@@ -149,8 +147,9 @@ impl ToolManager {
         };
 
         Self::find_on_path(names)
-            .map(|path| vec![(path, ToolSource::Path)])
-            .unwrap_or_default()
+            .into_iter()
+            .map(|path| (path, ToolSource::Path))
+            .collect()
     }
 
     fn biome_candidates(
@@ -159,7 +158,7 @@ impl ToolManager {
         let mut candidates = Vec::new();
 
         if let Some(root) = project_root {
-            for name in Self::project_biome_names() {
+            for name in Self::biome_names() {
                 let local = root.join("node_modules").join(".bin").join(name);
 
                 if local.is_file() {
@@ -174,38 +173,36 @@ impl ToolManager {
             candidates.push((managed, ToolSource::Managed));
         }
 
-        if let Some(path) = Self::find_on_path(Self::path_biome_names()) {
-            candidates.push((path, ToolSource::Path));
-        }
+        candidates.extend(
+            Self::find_on_path(Self::biome_names())
+                .into_iter()
+                .map(|path| (path, ToolSource::Path)),
+        );
 
         Ok(candidates)
     }
 
-    fn find_on_path(names: &[&str]) -> Option<PathBuf> {
-        let path = env::var_os("PATH")?;
+    fn find_on_path(names: &[&str]) -> Vec<PathBuf> {
+        let mut candidates = Vec::new();
+
+        let Some(path) = env::var_os("PATH") else {
+            return candidates;
+        };
 
         for directory in env::split_paths(&path) {
             for name in names {
                 let candidate = directory.join(name);
 
-                if candidate.is_file() {
-                    return Some(candidate);
+                if candidate.is_file() && !candidates.contains(&candidate) {
+                    candidates.push(candidate);
                 }
             }
         }
 
-        None
+        candidates
     }
 
-    fn project_biome_names() -> &'static [&'static str] {
-        if cfg!(target_os = "windows") {
-            &["biome.exe", "biome.cmd", "biome"]
-        } else {
-            &["biome"]
-        }
-    }
-
-    fn path_biome_names() -> &'static [&'static str] {
+    fn biome_names() -> &'static [&'static str] {
         if cfg!(target_os = "windows") {
             &["biome.exe", "biome.cmd", "biome"]
         } else {

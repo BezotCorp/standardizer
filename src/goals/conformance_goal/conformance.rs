@@ -7,122 +7,128 @@ use std::{
 };
 
 use crate::{
-    goals::Formatting,
+    goals::{Formatting, NativeVerdicts},
     project_file::ProjectFile,
     routing,
     rust_projects::RustPlan,
     tools::{Biome, Rustfmt},
     transactions::PlannedChange,
-    versioning_system::{GitIndexEntry, GitRepository, StagingRequest},
+    versioning_system::{GitIndexEntry, GitRepository, StagingInstruction, StagingRequest},
 };
-use standardizer_common::tools::Tool;
+use standardizer_common::{routes::Routing, tools::Tool};
 
-pub(crate) struct Conformance;
+/// The formatting of the tracked files of a repository, by the tools its
+/// routing designates.
+pub(crate) struct Conformance<'a> {
+    repository: &'a GitRepository,
+    plan: &'a RustPlan<'a>,
+    routing: Routing,
+    /// The tracked files, with the index entry they were discovered with.
+    candidates: BTreeMap<&'a Path, GitIndexEntry>,
+    batches: BTreeMap<Tool, Vec<&'a Path>>,
+}
 
-impl Conformance {
+impl<'a> Conformance<'a> {
+    pub(crate) fn new(
+        repository: &'a GitRepository,
+        plan: &'a RustPlan<'a>,
+        files: &'a [ProjectFile],
+    ) -> Result<Self, Box<dyn Error>> {
+        let routing = routing::load()?;
+        let mut batches: BTreeMap<Tool, Vec<&Path>> = BTreeMap::new();
+        let mut candidates = BTreeMap::new();
+
+        for file in files {
+            if !file.is_tracked() {
+                continue;
+            }
+
+            let Some(entry) = file.git_index_entry() else {
+                continue;
+            };
+
+            candidates.insert(file.path(), entry.clone());
+
+            for tool in routing.tools(file.path()) {
+                batches.entry(tool).or_default().push(file.path());
+            }
+        }
+
+        Ok(Self {
+            repository,
+            plan,
+            routing,
+            candidates,
+            batches,
+        })
+    }
+
     /// Runs the formatters in their read-only mode.
-    pub(crate) fn check(
-        repository: &GitRepository,
-        plan: &RustPlan<'_>,
-        files: &[ProjectFile],
-    ) -> Result<bool, Box<dyn Error>> {
-        let root = repository.root();
-        let (batches, candidates) = Self::batches(files)?;
-        let biome = if batches.contains_key(&Tool::Biome) {
-            Biome::verify(root)?
+    pub(crate) fn check(&self) -> Result<bool, Box<dyn Error>> {
+        let root = self.repository.root();
+        let biome = if self.batches.contains_key(&Tool::Biome) {
+            Biome::require(root)?
         } else {
             None
         };
+        let mut rustfmt = Rustfmt::checking(root, self.plan);
         let mut passed = true;
-        for (tool, paths) in batches {
+
+        for (tool, paths) in &self.batches {
             let execute = |command: &mut Command, paths: &[&Path]| {
-                let eligible = Self::eligible(repository, &candidates, paths)?;
+                let eligible = self.eligible(paths)?;
+
                 if eligible.is_empty() {
                     return Ok(true);
                 }
+
                 Ok(command
                     .args(eligible.iter().map(|path| root.join(path)))
                     .status()?
                     .success())
             };
+
             passed &= match tool {
                 Tool::Biome => match &biome {
-                    Some(executable) => Biome::check(root, executable, &paths, execute)?,
+                    Some(biome) => biome.check(paths, execute)?,
                     None => true,
                 },
-                Tool::Rustfmt => Rustfmt::check(root, plan, &paths, execute)?,
+                Tool::Rustfmt => rustfmt.check(paths, execute)?,
             };
         }
+
         Ok(passed)
     }
 
-    /// Composes all applicable projections before publishing any file.
+    /// Composes all applicable projections before publishing any file. The
+    /// `native` corrections are formatted as well, and their staging is settled
+    /// according to the outcome.
     pub(crate) fn project(
-        repository: &GitRepository,
-        plan: &RustPlan<'_>,
-        files: &[ProjectFile],
+        &self,
         native: &mut [PlannedChange],
-    ) -> Result<(Formatting, Option<PathBuf>), Box<dyn Error>> {
-        let root = repository.root();
-        let (batches, candidates) = Self::batches(files)?;
-        let routing = routing::load()?;
+    ) -> Result<(Formatting, Option<Biome>), Box<dyn Error>> {
+        let root = self.repository.root();
+        let tools = self.routed_tools(native)?;
 
-        let mut tools = BTreeMap::<PathBuf, BTreeSet<Tool>>::new();
+        let biome = if tools.values().any(|tools| tools.contains(&Tool::Biome)) {
+            Biome::require(root)?
+        } else {
+            None
+        };
 
-        for (tool, paths) in batches {
-            for path in Self::eligible(repository, &candidates, &paths)? {
-                tools.entry(path.to_path_buf()).or_default().insert(tool);
-            }
-        }
-
-        let native_entries = native
+        let mut rustfmt = Rustfmt::projecting(root, self.plan, native)?;
+        let native_numbers = native
             .iter()
             .enumerate()
             .map(|(number, change)| (change.path().to_path_buf(), number))
             .collect::<BTreeMap<_, _>>();
 
-        for change in native.iter() {
-            if change.after().is_some() {
-                tools
-                    .entry(change.path().to_path_buf())
-                    .or_default()
-                    .extend(routing.tools(change.path()));
-            }
-        }
-
-        let biome = if tools.values().any(|tools| tools.contains(&Tool::Biome)) {
-            Biome::verify(root)?
-        } else {
-            None
-        };
-
-        let rustfmt_configurations = native
-            .iter()
-            .filter(|change| {
-                change
-                    .path()
-                    .file_name()
-                    .is_some_and(|name| name == "rustfmt.toml" || name == ".rustfmt.toml")
-            })
-            .map(|change| {
-                (
-                    change.path().to_path_buf(),
-                    change.after().map(|content| content.to_vec()),
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-
-        let projected_rustfmt =
-            crate::tools::ProjectedConfigurations::prepare(root, &rustfmt_configurations)?;
-
-        let mut rustfmt = BTreeMap::new();
-        let mut changes = Vec::new();
-        let mut native_validations = BTreeSet::new();
-        let mut native_failures = BTreeSet::new();
+        let mut verdicts = NativeVerdicts::default();
+        let mut formatted_files = Vec::new();
         let mut passed = true;
 
         for (path, tools) in tools {
-            let native_number = native_entries.get(&path).copied();
+            let native_number = native_numbers.get(&path).copied();
 
             let original = match native_number {
                 Some(number) => {
@@ -144,34 +150,25 @@ impl Conformance {
 
                 let result = match tool {
                     Tool::Biome => {
-                        let Some(executable) = &biome else {
+                        let Some(biome) = &biome else {
                             continue;
                         };
 
-                        Biome::project(root, executable, &path, content, projected)?
+                        biome.project(&path, content, projected)?
                     }
-                    Tool::Rustfmt => Rustfmt::project(
-                        root,
-                        plan,
-                        &path,
-                        content,
-                        projected,
-                        &mut rustfmt,
-                        &rustfmt_configurations,
-                        &projected_rustfmt,
-                    )?,
+                    Tool::Rustfmt => rustfmt.project(&path, content, projected)?,
                 };
 
                 let (result, valid) = result.into_parts();
 
-                if tool == Tool::Biome
-                    && let Some(number) = native_number
-                {
-                    native_validations.insert(number);
-                }
+                if let Some(number) = native_number {
+                    if tool == Tool::Biome {
+                        verdicts.require_validation(number);
+                    }
 
-                if !valid && let Some(number) = native_number {
-                    native_failures.insert(number);
+                    if !valid {
+                        verdicts.fail(number);
+                    }
                 }
 
                 passed &= valid;
@@ -195,43 +192,28 @@ impl Conformance {
             if let Some(number) = native_number {
                 native[number].replace_after(formatted);
             } else {
-                let entry = candidates[path.as_path()].clone();
-
-                changes.push((path, original, formatted, entry));
+                formatted_files.push((path, original, formatted));
             }
         }
 
-        for (number, change) in native.iter_mut().enumerate() {
-            let (request, _) = StagingRequest::decode_with_validation(change.versioning())?;
-
-            let requires_validation = native_validations.contains(&number);
-            let valid = !native_failures.contains(&number);
-            let eligible = valid && (passed || request.is_administered());
-
-            if !eligible && (requires_validation || !valid) {
-                let versioning = if requires_validation {
-                    StagingRequest::require_validation(change.versioning())
-                } else {
-                    change.versioning().to_vec()
-                };
-
-                change.replace_versioning(StagingRequest::without_staging(&versioning));
-            } else if requires_validation {
-                change.replace_versioning(StagingRequest::require_validation(change.versioning()));
-            }
-        }
+        verdicts.settle(native, passed)?;
 
         // Publishing a correction that cannot be staged would turn it
         // into an apparent developer modification on the next invocation.
         // Leave ordinary sources untouched until projection succeeds.
         let changes = if passed {
-            changes
+            formatted_files
                 .into_iter()
-                .map(|(path, before, after, entry)| {
-                    let request = StagingRequest::formatted(entry, true);
-                    let versioning = StagingRequest::require_validation(&request.encode());
+                .map(|(path, before, after)| {
+                    let request =
+                        StagingRequest::Formatted(self.candidates[path.as_path()].clone());
 
-                    PlannedChange::new(path, Some(before), Some(after), versioning)
+                    PlannedChange::new(
+                        path,
+                        Some(before),
+                        Some(after),
+                        StagingInstruction::new(request).encode(),
+                    )
                 })
                 .collect()
         } else {
@@ -241,49 +223,49 @@ impl Conformance {
         Ok((Formatting::new(changes, passed), biome))
     }
 
-    fn batches<'a>(
-        files: &'a [ProjectFile],
-    ) -> Result<
-        (
-            BTreeMap<Tool, Vec<&'a Path>>,
-            BTreeMap<&'a Path, GitIndexEntry>,
-        ),
-        Box<dyn Error>,
-    > {
-        let routing = routing::load()?;
-        let mut batches: BTreeMap<Tool, Vec<&Path>> = BTreeMap::new();
-        let mut candidates = BTreeMap::new();
-        for file in files {
-            if !file.is_tracked() {
-                continue;
-            }
-            let Some(entry) = file.git_index_entry() else {
-                continue;
-            };
-            candidates.insert(file.path(), entry.clone());
-            for tool in routing.tools(file.path()) {
-                batches.entry(tool).or_default().push(file.path());
+    /// The tools applying to each file the formatters may process: the tracked
+    /// files, and the native corrections that leave a file.
+    fn routed_tools(
+        &self,
+        native: &[PlannedChange],
+    ) -> Result<BTreeMap<PathBuf, BTreeSet<Tool>>, Box<dyn Error>> {
+        let mut tools = BTreeMap::<PathBuf, BTreeSet<Tool>>::new();
+
+        for (tool, paths) in &self.batches {
+            for path in self.eligible(paths)? {
+                tools.entry(path.to_path_buf()).or_default().insert(*tool);
             }
         }
-        Ok((batches, candidates))
+
+        for change in native {
+            if change.after().is_some() {
+                tools
+                    .entry(change.path().to_path_buf())
+                    .or_default()
+                    .extend(self.routing.tools(change.path()));
+            }
+        }
+
+        Ok(tools)
     }
 
-    fn eligible<'a>(
-        repository: &GitRepository,
-        candidates: &BTreeMap<&Path, GitIndexEntry>,
-        paths: &[&'a Path],
-    ) -> Result<Vec<&'a Path>, Box<dyn Error>> {
+    /// The files among `paths` that still match the index entry they were
+    /// discovered with.
+    fn eligible<'p>(&self, paths: &[&'p Path]) -> Result<Vec<&'p Path>, Box<dyn Error>> {
         let mut eligible = Vec::new();
+
         for &path in paths {
-            let Some(entry) = candidates.get(path) else {
+            let Some(entry) = self.candidates.get(path) else {
                 continue;
             };
-            if repository.matches_entry(path, entry)? {
+
+            if self.repository.matches_entry(path, entry)? {
                 eligible.push(path);
             } else {
                 eprintln!("standardizer: skipping changed file {}", path.display());
             }
         }
+
         Ok(eligible)
     }
 }

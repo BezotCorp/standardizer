@@ -1,6 +1,8 @@
-use crate::cli::help::{HELP, RESUME_HELP, conformance_help};
+use crate::cli::{
+    help::{HELP, RESUME_HELP, conformance_help},
+    tools_command,
+};
 use crate::goals::{ConformancePipeline, Recovery};
-use crate::tools::ToolCommand;
 use std::{env, error::Error, iter};
 
 pub(crate) fn run() -> Result<(), Box<dyn Error>> {
@@ -24,7 +26,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
 
-        Some("tools") => ToolCommand::run(arguments),
+        Some("tools") => tools_command::run(arguments),
         Some("resume") => {
             let rest: Vec<_> = arguments.collect();
 

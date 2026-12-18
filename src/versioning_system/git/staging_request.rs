@@ -3,7 +3,8 @@ use std::{error::Error, ffi::OsString, str};
 use crate::versioning_system::{GitFileMode, GitIndexEntry, GitObjectId};
 
 /// How a published file is to be staged. It is persisted with the transaction,
-/// so that a recovery stages exactly what was decided.
+/// through a `StagingInstruction`, so that a recovery stages exactly what was
+/// decided.
 #[derive(Eq, PartialEq)]
 pub(crate) enum StagingRequest {
     Never,
@@ -21,22 +22,11 @@ impl StagingRequest {
     const ADMINISTERED: &str = "administered";
     const NATIVE: &str = "native";
     const FORMATTED: &str = "formatted";
-    const VALIDATION_PREFIX: &[u8] = b"validate ";
-    const UNSTAGED_PREFIX: &[u8] = b"unstaged ";
 
     /// For a native file the developer configuration corrects: staged only if
     /// it matched `index` beforehand.
     pub(crate) fn native(index: Option<&GitIndexEntry>) -> Self {
         index.map_or(Self::Never, |entry| Self::Native(entry.clone()))
-    }
-
-    /// One failing file leaves every formatted source unstaged.
-    pub(crate) fn formatted(index: GitIndexEntry, all_passed: bool) -> Self {
-        if all_passed {
-            Self::Formatted(index)
-        } else {
-            Self::Never
-        }
     }
 
     pub(crate) fn is_never(&self) -> bool {
@@ -51,53 +41,16 @@ impl StagingRequest {
         matches!(self, Self::Formatted(_))
     }
 
-    /// Disables staging while retaining the original publication authority.
-    pub(crate) fn without_staging(bytes: &[u8]) -> Vec<u8> {
-        if bytes.starts_with(Self::UNSTAGED_PREFIX) {
-            return bytes.to_vec();
+    /// The index entry the file must still match for its publication to be
+    /// authorized, when the request depends on one.
+    pub(crate) fn required_entry(&self) -> Option<&GitIndexEntry> {
+        match self {
+            Self::Native(entry) | Self::Formatted(entry) => Some(entry),
+            Self::Never | Self::Administered(_) => None,
         }
-
-        let mut encoded = Self::UNSTAGED_PREFIX.to_vec();
-        encoded.extend_from_slice(bytes);
-        encoded
     }
 
-    pub(crate) fn staging_allowed(bytes: &[u8]) -> bool {
-        !bytes.starts_with(Self::UNSTAGED_PREFIX)
-    }
-
-    /// Persists the validation requirement independently of staging authority.
-    pub(crate) fn require_validation(bytes: &[u8]) -> Vec<u8> {
-        let unstaged = bytes.starts_with(Self::UNSTAGED_PREFIX);
-        let request = bytes.strip_prefix(Self::UNSTAGED_PREFIX).unwrap_or(bytes);
-
-        if request.starts_with(Self::VALIDATION_PREFIX) {
-            return bytes.to_vec();
-        }
-
-        let mut encoded = Vec::with_capacity(Self::VALIDATION_PREFIX.len() + bytes.len());
-
-        if unstaged {
-            encoded.extend_from_slice(Self::UNSTAGED_PREFIX);
-        }
-
-        encoded.extend_from_slice(Self::VALIDATION_PREFIX);
-        encoded.extend_from_slice(request);
-
-        encoded
-    }
-
-    /// Reads both the staging authority and the persisted validation requirement.
-    pub(crate) fn decode_with_validation(bytes: &[u8]) -> Result<(Self, bool), Box<dyn Error>> {
-        let bytes = bytes.strip_prefix(Self::UNSTAGED_PREFIX).unwrap_or(bytes);
-        let explicit = bytes.strip_prefix(Self::VALIDATION_PREFIX);
-        let request = Self::decode(explicit.unwrap_or(bytes))?;
-        let validation = explicit.is_some() || request.is_formatted();
-
-        Ok((request, validation))
-    }
-
-    pub(crate) fn encode(&self) -> Vec<u8> {
+    pub(in crate::versioning_system::git) fn encode(&self) -> String {
         let observed = |kind: &str, entry: &GitIndexEntry| {
             format!(
                 "{kind} {} {}",
@@ -113,10 +66,9 @@ impl StagingRequest {
             Self::Native(entry) => observed(Self::NATIVE, entry),
             Self::Formatted(entry) => observed(Self::FORMATTED, entry),
         }
-        .into_bytes()
     }
 
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Box<dyn Error>> {
+    pub(in crate::versioning_system::git) fn decode(bytes: &[u8]) -> Result<Self, Box<dyn Error>> {
         let text = str::from_utf8(bytes)?;
         let fields: Vec<&str> = text.split(' ').collect();
         let entry = |mode: &str, object: &str| {

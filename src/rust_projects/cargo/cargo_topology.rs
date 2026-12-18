@@ -3,7 +3,7 @@ use crate::{
     project_file::RepositoryPath,
     rust_projects::{
         CargoManifest, CargoPackage, CargoWorkspace, InheritedValues, MemberDirectories,
-        MemberPatterns, PathDependencies, TomlProperty,
+        MemberPatterns, TomlProperty,
     },
     versioning_system::GitRepository,
 };
@@ -106,7 +106,7 @@ impl CargoTopology {
                     {
                         return Err(format!(
                             "{}: workspace.{property} must be an array of strings",
-                            RepositoryPath::display(&directory.join("Cargo.toml"))
+                            RepositoryPath::display(&CargoManifest::path_in(directory))
                         )
                         .into());
                     }
@@ -116,7 +116,7 @@ impl CargoTopology {
             if let Some(error) = manifest.parse_error() {
                 return Err(format!(
                     "cannot parse {}: {error}",
-                    RepositoryPath::display(&directory.join("Cargo.toml"))
+                    RepositoryPath::display(&CargoManifest::path_in(directory))
                 )
                 .into());
             }
@@ -184,22 +184,9 @@ impl CargoTopology {
                 }
             }
 
-            let patterns = MemberPatterns::new(
-                directory,
-                &members
-                    .as_ref()
-                    .map(|members| members.value().clone())
-                    .unwrap_or_else(|| manifest.workspace_members()),
-            )?;
-            let excluded = manifest
-                .workspace_exclude()
-                .iter()
-                .filter_map(|path| RepositoryPath::join(directory, path))
-                .collect();
-
             self.workspaces.insert(
                 directory.clone(),
-                CargoWorkspace::new(patterns, excluded, members),
+                CargoWorkspace::of(directory, manifest, members)?,
             );
         }
 
@@ -216,14 +203,8 @@ impl CargoTopology {
                 continue;
             }
 
-            let patterns = MemberPatterns::new(root, &manifest.workspace_members())?;
-            let excluded = manifest
-                .workspace_exclude()
-                .iter()
-                .filter_map(|path| RepositoryPath::join(root, path))
-                .collect();
-            let workspace = CargoWorkspace::new(patterns, excluded, None);
-            let dependencies = PathDependencies::of(&self.manifests, root, &workspace);
+            let workspace = CargoWorkspace::of(root, manifest, None)?;
+            let dependencies = workspace.path_dependencies(&self.manifests, root);
 
             for (directory, package) in &self.manifests {
                 if directory == root || !package.has_package() || package.has_workspace() {
@@ -333,7 +314,8 @@ impl CargoTopology {
             .map(|(root, workspace)| {
                 (
                     root.clone(),
-                    PathDependencies::of(&self.manifests, root, workspace)
+                    workspace
+                        .path_dependencies(&self.manifests, root)
                         .into_iter()
                         .collect(),
                 )
@@ -423,7 +405,8 @@ impl CargoTopology {
             for root in changed_workspaces {
                 dependencies.insert(
                     root.clone(),
-                    PathDependencies::of(&self.manifests, &root, &self.workspaces[&root])
+                    self.workspaces[&root]
+                        .path_dependencies(&self.manifests, &root)
                         .into_iter()
                         .collect(),
                 );
@@ -538,7 +521,7 @@ impl CargoTopology {
         let mut dependencies: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
 
         for (root, workspace) in &self.workspaces {
-            for package in PathDependencies::of(&self.manifests, root, workspace) {
+            for package in workspace.path_dependencies(&self.manifests, root) {
                 if let Some(previous) = dependencies.insert(package.clone(), root.clone())
                     && previous != *root
                     && strict

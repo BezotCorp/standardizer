@@ -1,5 +1,5 @@
 use crate::{
-    configuration::{RepositoryConfiguration, Resolved, RustProperties},
+    configuration::{Authority, RepositoryConfiguration, Resolved, RustProperties},
     project_file::RepositoryPath,
     rust_projects::{CargoTopology, RustResolution, TomlProperty},
 };
@@ -196,38 +196,17 @@ impl ManifestPlanner {
         let document = manifest.document_mut()?;
 
         // Cargo refuses the property in both tables, so an existing one is kept.
-        let path = if TomlProperty::item(document, &["workspace", "resolver"]).is_some()
+        let (target, other) = if TomlProperty::item(document, &["workspace", "resolver"]).is_some()
             || (workspace && TomlProperty::item(document, &["package", "resolver"]).is_none())
         {
-            "workspace"
+            ("workspace", "package")
         } else {
-            "package"
+            ("package", "workspace")
         };
 
-        let other = if path == "workspace" {
-            "package"
-        } else {
-            "workspace"
-        };
-
-        let redundant = TomlProperty::item(document, &[other, "resolver"]).is_some();
-
-        let conforming =
-            TomlProperty::string(document, &[path, "resolver"]) == Some(resolver.value().as_str());
-
-        if conforming && !redundant {
-            return Ok(());
+        if TomlProperty::place_exclusively(document, "resolver", resolver.value(), target, other)? {
+            manifest.add_reason(Self::reason("resolver", &resolver));
         }
-
-        if redundant {
-            TomlProperty::table(document, &[other])?.remove("resolver");
-        }
-
-        if !conforming {
-            TomlProperty::set_string(document, &[path], "resolver", resolver.value())?;
-        }
-
-        manifest.add_reason(Self::reason("resolver", &resolver));
 
         Ok(())
     }
@@ -358,7 +337,7 @@ impl ManifestPlanner {
         let inherited = TomlProperty::inherited(document, key);
         let inherit = member
             && shared.as_deref() == Some(desired.value().as_str())
-            && (desired.authority() == crate::configuration::Authority::Developer
+            && (desired.authority() == Authority::Developer
                 || shared_authority.is_some_and(|authority| authority <= desired.authority()));
 
         let conforming = current == Some(desired.value().as_str()) && inherited == inherit;

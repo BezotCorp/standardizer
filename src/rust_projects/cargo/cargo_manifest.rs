@@ -1,5 +1,10 @@
-use crate::rust_projects::TomlProperty;
-use std::error::Error;
+use crate::{
+    configuration::Authority, native_correction::NativeCorrection, rust_projects::TomlProperty,
+};
+use std::{
+    error::Error,
+    path::{Path, PathBuf},
+};
 use toml_edit::{DocumentMut, Item, TableLike};
 
 /// One `Cargo.toml`, either read from disk or still to be created.
@@ -11,6 +16,22 @@ pub(crate) struct CargoManifest {
 }
 
 impl CargoManifest {
+    pub(crate) const FILE_NAME: &str = "Cargo.toml";
+
+    /// The tables of dependencies, which a manifest may also write per target.
+    pub(crate) const DEPENDENCY_KINDS: [&str; 5] = [
+        "dependencies",
+        "dev-dependencies",
+        "dev_dependencies",
+        "build-dependencies",
+        "build_dependencies",
+    ];
+
+    /// The manifest of the package or workspace in `directory`.
+    pub(crate) fn path_in(directory: &Path) -> PathBuf {
+        directory.join(Self::FILE_NAME)
+    }
+
     pub(crate) fn new(content: String) -> Self {
         Self {
             document: content
@@ -31,10 +52,6 @@ impl CargoManifest {
         }
     }
 
-    pub(crate) fn original(&self) -> Option<&str> {
-        self.original.as_deref()
-    }
-
     pub(crate) fn document(&self) -> Option<&DocumentMut> {
         self.document.as_ref().ok()
     }
@@ -47,16 +64,27 @@ impl CargoManifest {
         self.document.as_mut().map_err(|error| error.clone().into())
     }
 
-    pub(crate) fn administer(&mut self, authority: crate::configuration::Authority) {
-        self.administered |= authority == crate::configuration::Authority::Team;
+    pub(crate) fn administer(&mut self, authority: Authority) {
+        self.administered |= authority.is_team();
     }
 
     pub(crate) fn administered(&self) -> bool {
         self.administered
     }
 
-    pub(crate) fn reasons(&self) -> &[String] {
-        &self.reasons
+    /// The correction of the manifest in `directory`, when it differs from
+    /// what is written.
+    pub(crate) fn correction(&self, directory: &Path) -> Option<NativeCorrection> {
+        if self.reasons.is_empty() {
+            return None;
+        }
+
+        Some(NativeCorrection::new(
+            Self::path_in(directory),
+            self.original.clone(),
+            self.document()?.to_string(),
+            self.reasons.clone(),
+        ))
     }
 
     pub(crate) fn add_reason(&mut self, reason: String) {
@@ -90,17 +118,9 @@ impl CargoManifest {
     /// The path of each path dependency, and whether it is written in the
     /// `[workspace.dependencies]` of `root` and therefore relative to it.
     pub(crate) fn path_dependencies(&self, root: Option<&Self>) -> Vec<(String, bool)> {
-        const KINDS: [&str; 5] = [
-            "dependencies",
-            "dev-dependencies",
-            "dev_dependencies",
-            "build-dependencies",
-            "build_dependencies",
-        ];
-
         let mut dependencies = Vec::new();
 
-        for (_, table) in self.dependency_tables(&KINDS) {
+        for (_, table) in self.dependency_tables(&Self::DEPENDENCY_KINDS) {
             for (name, dependency) in table.iter() {
                 if let Some(path) = dependency.get("path").and_then(Item::as_str) {
                     dependencies.push((path.to_owned(), false));

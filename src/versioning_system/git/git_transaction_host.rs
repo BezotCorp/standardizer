@@ -2,7 +2,7 @@ use std::{cell::Cell, error::Error, path::Path};
 
 use crate::{
     transactions::{TransactionEntry, TransactionHost},
-    versioning_system::{GitRepository, StagingRequest},
+    versioning_system::{GitRepository, StagingInstruction},
 };
 
 /// Connects the transaction engine to a Git working tree.
@@ -37,6 +37,10 @@ impl<'a> GitTransactionHost<'a> {
 }
 
 impl TransactionHost for GitTransactionHost<'_> {
+    fn requires_versioning_retry(&self) -> bool {
+        self.rejected()
+    }
+
     fn requires_reprojection(&self) -> bool {
         self.diverged() || self.rejected()
     }
@@ -46,51 +50,45 @@ impl TransactionHost for GitTransactionHost<'_> {
     }
 
     fn validate_entry(&self, entry: &TransactionEntry) -> Result<(), Box<dyn Error>> {
-        StagingRequest::decode_with_validation(entry.versioning())?;
+        StagingInstruction::decode(entry.versioning())?;
 
         Ok(())
     }
 
     fn can_publish(&self, entry: &TransactionEntry) -> Result<bool, Box<dyn Error>> {
-        let (request, _) = StagingRequest::decode_with_validation(entry.versioning())?;
+        let instruction = StagingInstruction::decode(entry.versioning())?;
 
-        match request {
-            StagingRequest::Native(observed) | StagingRequest::Formatted(observed) => {
-                self.repository.matches_entry(entry.path(), &observed)
-            }
-            StagingRequest::Never | StagingRequest::Administered(_) => Ok(true),
+        match instruction.request().required_entry() {
+            Some(observed) => self.repository.matches_entry(entry.path(), observed),
+            None => Ok(true),
         }
     }
 
     /// Formatted sources are validated first: none is staged if one is invalid.
     fn update_versioning(&self, entries: &[&TransactionEntry]) -> Result<(), Box<dyn Error>> {
-        let requests = entries
+        let instructions = entries
             .iter()
-            .map(|entry| {
-                let (request, validation) =
-                    StagingRequest::decode_with_validation(entry.versioning())?;
-
-                Ok((entry, request, validation))
-            })
+            .map(|entry| Ok((entry, StagingInstruction::decode(entry.versioning())?)))
             .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
 
-        let formatted: Vec<&Path> = requests
+        let validated: Vec<&Path> = instructions
             .iter()
-            .filter(|(_, _, validation)| *validation)
-            .map(|(entry, _, _)| entry.path())
+            .filter(|(_, instruction)| instruction.requires_validation())
+            .map(|(entry, _)| entry.path())
             .collect();
 
-        let valid = formatted.is_empty() || (self.validate)(self.repository.root(), &formatted)?;
+        let valid = validated.is_empty() || (self.validate)(self.repository.root(), &validated)?;
 
         if !valid {
             self.rejected.set(true);
         }
 
-        for (entry, request, validation) in requests {
-            if StagingRequest::staging_allowed(entry.versioning()) && (valid || !validation) {
-                if self.repository.stage(entry, request)? {
-                    self.diverged.set(true);
-                }
+        for (entry, instruction) in instructions {
+            if instruction.staging_allowed()
+                && (valid || !instruction.requires_validation())
+                && self.repository.stage(entry, instruction.into_request())?
+            {
+                self.diverged.set(true);
             }
         }
 

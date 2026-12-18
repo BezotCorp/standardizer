@@ -60,21 +60,37 @@ impl<'a> ConfigurationObject<'a> {
         self.object.get(key)
     }
 
+    /// The string property `key`, interpreted by `parse`.
+    /// `expected` describes the accepted values for the error message.
+    pub(crate) fn parsed<T>(
+        &self,
+        key: &str,
+        parse: impl Fn(&str) -> Option<T>,
+        expected: &str,
+    ) -> Result<Option<T>, Box<dyn Error>> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(value) => value.as_str().and_then(parse).map(Some).ok_or_else(|| {
+                format!(
+                    "invalid value {value} for '{}': expected {expected}",
+                    self.property(key)
+                )
+                .into()
+            }),
+        }
+    }
+
     pub(crate) fn string(
         &self,
         key: &str,
         valid: impl Fn(&str) -> bool,
         expected: &str,
     ) -> Result<Option<String>, Box<dyn Error>> {
-        match self.get(key) {
-            None => Ok(None),
-            Some(Value::String(value)) if valid(value) => Ok(Some(value.clone())),
-            Some(value) => Err(format!(
-                "invalid value {value} for '{}': expected {expected}",
-                self.property(key)
-            )
-            .into()),
-        }
+        self.parsed(
+            key,
+            |value| valid(value).then(|| value.to_owned()),
+            expected,
+        )
     }
 
     pub(crate) fn strings(&self, key: &str) -> Result<Option<Vec<&'a str>>, Box<dyn Error>> {

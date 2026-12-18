@@ -12,6 +12,11 @@ pub(crate) enum Publication {
 }
 
 impl Publication {
+    /// The directory of the file is no longer a plain directory of the repository.
+    pub(crate) fn directory_changed() -> Self {
+        Self::Failed("its directory changed or leaves the repository".to_owned())
+    }
+
     pub(crate) fn is_published(&self) -> bool {
         matches!(self, Self::Published)
     }
@@ -22,6 +27,11 @@ impl Publication {
 
     pub(crate) fn is_failed(&self) -> bool {
         matches!(self, Self::Failed(_))
+    }
+
+    /// Whether the expected content is available for versioning.
+    pub(crate) fn is_versionable(&self) -> bool {
+        matches!(self, Self::Published | Self::AlreadyPublished)
     }
 
     /// Tells what happened to `path`. `divergence` says what comes next for a

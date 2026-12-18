@@ -2,8 +2,8 @@ use crate::{
     configuration::{RepositoryConfiguration, RustProperties},
     native_correction::NativeCorrection,
     rust_projects::{
-        CargoTopology, EffectiveConventions, ManifestPlanner, RustContext, RustLayout,
-        RustResolution, ToolchainPlanner,
+        CargoManifest, CargoTopology, EffectiveConventions, ManifestPlanner, RustContext,
+        RustLayout, RustResolution, ToolchainPlanner,
     },
     tools::RustfmtPlanner,
     versioning_system::GitRepository,
@@ -40,21 +40,10 @@ impl<'a> RustPlan<'a> {
 
             for (directory, manifest) in topology.manifests() {
                 if manifest.administered() {
-                    administered.insert(directory.join("Cargo.toml"));
+                    administered.insert(CargoManifest::path_in(directory));
                 }
 
-                let Some(document) = manifest.document() else {
-                    continue;
-                };
-
-                if !manifest.reasons().is_empty() {
-                    corrections.push(NativeCorrection::new(
-                        directory.join("Cargo.toml"),
-                        manifest.original().map(str::to_owned),
-                        document.to_string(),
-                        manifest.reasons().to_vec(),
-                    ));
-                }
+                corrections.extend(manifest.correction(directory));
             }
 
             let resolution = RustResolution::new(configuration, &topology);

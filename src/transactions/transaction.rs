@@ -1,17 +1,14 @@
+use std::{error::Error, path::Path};
+
 use crate::transactions::{
     FilePublisher, PlannedChange, Publication, TransactionEntry, TransactionHost, TransactionPhase,
     TransactionStore,
-};
-use std::{
-    error::Error,
-    path::{Path, PathBuf},
 };
 
 /// The common engine modifying files. A transaction is persisted before the
 /// first file changes, so that an interrupted one can be completed. It is not
 /// atomic across files.
 pub(crate) struct Transaction {
-    root: PathBuf,
     store: TransactionStore,
 }
 
@@ -19,19 +16,24 @@ impl Transaction {
     /// Starts the preparation in memory. The caller holds the correction lock
     /// and has recovered any interrupted transaction.
     pub(crate) fn begin(root: &Path) -> Result<Self, Box<dyn Error>> {
-        let store = TransactionStore::new(root);
+        let transaction = Self::open(root);
 
-        store.advance(TransactionPhase::PreparingInMemory)?;
+        transaction
+            .store
+            .advance(TransactionPhase::PreparingInMemory)?;
 
-        Ok(Self {
-            root: root.to_path_buf(),
-            store,
-        })
+        Ok(transaction)
+    }
+
+    fn open(root: &Path) -> Self {
+        Self {
+            store: TransactionStore::new(root),
+        }
     }
 
     /// Ends a transaction that modified nothing.
     pub(crate) fn discard(self) -> Result<(), Box<dyn Error>> {
-        Self::clean(&self.store)
+        Ok(self.store.clean()?)
     }
 
     /// Persists, applies and versions `changes`. Returns what happened to each
@@ -47,49 +49,26 @@ impl Transaction {
             return Ok(Vec::new());
         }
 
-        let mut paths = std::collections::BTreeSet::new();
+        TransactionStore::validate_changes(&changes)?;
 
-        for entry in &changes {
-            TransactionStore::validate_destination(entry.path())?;
+        let entries = self.persist(changes)?;
 
-            if !paths.insert(entry.path()) {
-                return Err(format!(
-                    "multiple transaction entries for {}",
-                    entry.path().display()
-                )
-                .into());
-            }
-        }
-
-        self.store.advance(TransactionPhase::PreparedInMemory)?;
-        self.store
-            .advance(TransactionPhase::PersistingTransaction)?;
-        drop(paths);
-
-        self.store.persist(changes)?;
-
-        let entries = self.store.load()?;
-
-        self.store.advance(TransactionPhase::TransactionPersisted)?;
-
-        Self::complete(
-            &self.root,
-            &self.store,
-            host,
-            &entries,
-            TransactionPhase::TransactionPersisted,
-        )
+        self.complete(host, &entries, TransactionPhase::TransactionPersisted)
     }
 
     /// The single recovery of an interrupted transaction, used by `resume` and
     /// by `fix`. The caller holds the correction lock. Returns whether every
     /// file could be written.
     pub(crate) fn recover(root: &Path, host: &dyn TransactionHost) -> Result<bool, Box<dyn Error>> {
-        let store = TransactionStore::new(root);
+        Self::open(root).resume(host)
+    }
+
+    fn resume(&self, host: &dyn TransactionHost) -> Result<bool, Box<dyn Error>> {
+        let store = &self.store;
         let Some(phase) = store.phase()? else {
             // Possibly empty directories left by an interrupted end.
             let pending = store.reprojection_required()?;
-            Self::clean(&store)?;
+            store.clean()?;
 
             return Ok(!pending);
         };
@@ -103,7 +82,7 @@ impl Transaction {
         // memory, is lost.
         if phase.modified_nothing() {
             store.require_reprojection()?;
-            Self::clean(&store)?;
+            store.clean()?;
             eprintln!("standardizer: its incomplete preparation will be recomputed");
 
             return Ok(false);
@@ -114,21 +93,21 @@ impl Transaction {
         if phase.is_versioned() {
             store.require_reprojection()?;
 
-            if !phase.is_completed() {
-                store.advance(TransactionPhase::TransactionCompleted)?;
+            if phase.is_completed() {
+                store.clean()?;
+            } else {
+                store.complete_cleanup()?;
             }
-
-            Self::clean(&store)?;
         } else {
             let entries = store.load()?;
-            let publications = Self::complete(root, &store, host, &entries, phase)?;
+            let publications = self.complete(host, &entries, phase)?;
 
             for (entry, publication) in entries.iter().zip(publications) {
                 publication.report(
                     entry.path(),
                     "changed since the interruption; evaluating it again",
                 );
-                corrected &= !publication.is_failed() && !publication.is_diverged();
+                corrected &= publication.is_versionable();
             }
         }
 
@@ -144,60 +123,108 @@ impl Transaction {
     }
 
     fn complete(
-        root: &Path,
-        store: &TransactionStore,
+        &self,
         host: &dyn TransactionHost,
         entries: &[TransactionEntry],
         phase: TransactionPhase,
     ) -> Result<Vec<Publication>, Box<dyn Error>> {
-        for entry in entries {
-            host.validate_entry(entry).map_err(|error| {
-                format!(
-                    "invalid versioning instructions for {}: {error}",
-                    entry.path().display()
-                )
-            })?;
-        }
+        host.validate_entries(entries)?;
 
-        let publications: Vec<Publication>;
-
-        if !phase.is_applied() {
-            store.advance(TransactionPhase::ApplyingChanges)?;
-            publications = entries
-                .iter()
-                .enumerate()
-                .map(|(number, entry)| FilePublisher::publish(root, store, host, number, entry))
-                .collect();
-
-            if !publications.iter().any(Publication::is_failed) {
-                store.advance(TransactionPhase::ChangesApplied)?;
-            }
-        } else {
-            publications = entries
-                .iter()
-                .map(|entry| FilePublisher::verify(root, host, entry))
-                .collect::<Vec<_>>();
-        }
+        let publications = self.publish(host, entries, phase)?;
 
         let failed = publications.iter().any(Publication::is_failed);
 
         if publications.iter().any(Publication::is_diverged) {
-            store.require_reprojection()?;
+            self.store.require_reprojection()?;
         }
 
         if !failed {
-            store.advance(TransactionPhase::UpdatingVersioning)?;
+            self.store.advance(TransactionPhase::UpdatingVersioning)?;
         }
 
+        Self::update_versioning(host, entries, &publications, failed)?;
+
+        if host.requires_reprojection() {
+            self.store.require_reprojection()?;
+        }
+
+        if failed {
+            return Err("transaction incomplete; run standardizer resume".into());
+        }
+
+        if host.requires_versioning_retry() {
+            return Err("published corrections require validation; run standardizer resume".into());
+        }
+
+        self.store.finalize()?;
+
+        Ok(publications)
+    }
+
+    /// Persists the preparation before allowing publication.
+    fn persist(
+        &self,
+        changes: Vec<PlannedChange>,
+    ) -> Result<Vec<TransactionEntry>, Box<dyn Error>> {
+        self.store.advance(TransactionPhase::PreparedInMemory)?;
+        self.store
+            .advance(TransactionPhase::PersistingTransaction)?;
+        self.store.persist(changes)?;
+
+        let entries = self.store.load()?;
+
+        self.store.advance(TransactionPhase::TransactionPersisted)?;
+
+        Ok(entries)
+    }
+
+    /// Publishes pending changes or verifies previously published files.
+    fn publish(
+        &self,
+        host: &dyn TransactionHost,
+        entries: &[TransactionEntry],
+        phase: TransactionPhase,
+    ) -> Result<Vec<Publication>, Box<dyn Error>> {
+        let publisher = FilePublisher::new(self.store.root(), &self.store, host);
+
+        if phase.is_applied() {
+            return Ok(entries
+                .iter()
+                .map(|entry| publisher.verify(entry))
+                .collect());
+        }
+
+        self.store.advance(TransactionPhase::ApplyingChanges)?;
+
+        let publications = entries
+            .iter()
+            .enumerate()
+            .map(|(number, entry)| publisher.publish(number, entry))
+            .collect::<Vec<_>>();
+
+        if !publications.iter().any(Publication::is_failed) {
+            self.store.advance(TransactionPhase::ChangesApplied)?;
+        }
+
+        Ok(publications)
+    }
+
+    /// Versions eligible publications, including successful partial results.
+    fn update_versioning(
+        host: &dyn TransactionHost,
+        entries: &[TransactionEntry],
+        publications: &[Publication],
+        failed: bool,
+    ) -> Result<(), Box<dyn Error>> {
         let eligible = entries
             .iter()
-            .zip(&publications)
-            .filter(|(_, publication)| !publication.is_failed() && !publication.is_diverged())
+            .zip(publications)
+            .filter(|(_, publication)| publication.is_versionable())
             .map(|(entry, _)| entry)
             .collect::<Vec<_>>();
 
         if failed {
-            for (entry, publication) in entries.iter().zip(&publications) {
+            for (entry, publication) in entries.iter().zip(publications) {
                 publication.report(entry.path(), "changed since preparation");
             }
         }
@@ -206,26 +233,6 @@ impl Transaction {
             host.update_versioning(&eligible)?;
         }
 
-        if host.requires_reprojection() {
-            store.require_reprojection()?;
-        }
-
-        if failed {
-            return Err("transaction incomplete; run standardizer resume".into());
-        }
-
-        store.advance(TransactionPhase::VersioningUpdated)?;
-        store.advance(TransactionPhase::TransactionCompleted)?;
-        Self::clean(store)?;
-
-        Ok(publications)
-    }
-
-    /// Removes the data, then the marker. The next transaction only starts once
-    /// this thread has finished, so it cannot remove newer data.
-    fn clean(store: &TransactionStore) -> Result<(), Box<dyn Error>> {
-        store.clean_entries()?;
-
-        Ok(store.close()?)
+        Ok(())
     }
 }
