@@ -1,7 +1,9 @@
-use std::collections::BTreeMap;
-use std::error::Error;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    fs,
+    path::{Path, PathBuf},
+};
 
 /// Owns the temporary configurations used during a formatting projection.
 pub(crate) struct ProjectedConfigurations {

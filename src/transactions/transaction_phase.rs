@@ -39,6 +39,10 @@ impl TransactionPhase {
         self >= Self::VersioningUpdated
     }
 
+    pub(crate) fn is_completed(self) -> bool {
+        self == Self::TransactionCompleted
+    }
+
     pub(crate) fn earlier(self) -> impl Iterator<Item = Self> {
         Self::ALL.into_iter().filter(move |phase| *phase < self)
     }

@@ -8,6 +8,9 @@ pub(crate) trait TransactionHost {
     /// through plain directories.
     fn contains(&self, path: &Path) -> Result<bool, Box<dyn Error>>;
 
+    /// Validates persisted versioning instructions before any publication.
+    fn validate_entry(&self, entry: &TransactionEntry) -> Result<(), Box<dyn Error>>;
+
     /// Whether the repository still authorizes publication of this entry.
     fn can_publish(&self, entry: &TransactionEntry) -> Result<bool, Box<dyn Error>>;
 

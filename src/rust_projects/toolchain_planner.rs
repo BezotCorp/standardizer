@@ -43,7 +43,7 @@ impl ToolchainPlanner {
 
             if desired
                 .as_ref()
-                .is_some_and(|desired| desired.authority() == Authority::Team)
+                .is_some_and(|desired| desired.authority().is_team())
             {
                 administered.insert(path.clone());
             }
@@ -96,7 +96,7 @@ impl ToolchainPlanner {
 
             if effective.is_some_and(|(anchor, channel)| {
                 channel.as_ref() == Some(desired.value())
-                    && (desired.authority() != Authority::Team
+                    && (!desired.authority().is_team()
                         || authorities
                             .get(anchor)
                             .is_some_and(|authority| *authority <= desired.authority()))
@@ -116,7 +116,7 @@ impl ToolchainPlanner {
 
             let path = anchor.join(ToolchainFile::PREFERRED_NAME);
 
-            if desired.authority() == Authority::Team {
+            if desired.authority().is_team() {
                 administered.insert(path.clone());
             }
 

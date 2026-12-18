@@ -60,7 +60,7 @@ impl EffectiveConventions {
 
             let edition_origin = Self::origin(edition_convention.as_ref());
 
-            if let (Some(required), Some(declared)) = (required, declared)
+            if let (Some(required), Some(declared)) = (&required, &declared)
                 && declared < required
             {
                 return Err(format!(
@@ -90,18 +90,24 @@ impl EffectiveConventions {
                 Resolved::provenance,
             );
 
-            let Some(installed) = *installed else {
+            let Some(installed) = installed.as_ref() else {
                 continue;
             };
 
-            if required.is_some_and(|required| installed < required) {
+            if required
+                .as_ref()
+                .is_some_and(|required| installed < required)
+            {
                 return Err(format!(
                     "{name}: toolchain {toolchain_name} ({toolchain_origin}) does not support edition {edition} ({edition_origin})"
                 )
                 .into());
             }
 
-            if declared.is_some_and(|declared| installed < declared) {
+            if declared
+                .as_ref()
+                .is_some_and(|declared| installed < declared)
+            {
                 return Err(format!(
                     "{name}: toolchain {toolchain_name} ({toolchain_origin}) is older than rust_version {} ({})",
                     version.unwrap_or_default(),

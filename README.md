@@ -625,6 +625,34 @@ An unavailable compiler is not automatically downloaded.
 When a standalone project is already effectively excluded from a workspace,
 the applicable exclusion remains subject to configuration authority.
 
+## Transaction integrity
+
+Persisted transaction entries are validated before publication begins,
+including their versioning instructions. Invalid Git object identifiers
+and malformed staging instructions prevent publication.
+
+When publication fails, successfully published files remain eligible
+for staging, subject to validation and versioning safeguards.
+The transaction remains incomplete and recoverable until publication
+has finished. Recovery recognizes already published files without
+publishing them again unnecessarily.
+
+Transaction cleanup first inspects all prepared entries. Only canonically
+numbered entry directories and recognized regular transaction files are
+eligible for removal. Unexpected files, directories and symbolic links
+interrupt cleanup before any entry is removed.
+
+Transaction destinations cannot target Git internals, transaction storage,
+prepared content or the internal Rustfmt projection directory.
+
+When formatting projection fails, ordinary source corrections are not
+published. Native corrections explicitly marked as ineligible for staging
+are also withheld. This prevents a failed projection from turning its own
+corrections into apparent developer modifications on the next invocation.
+
+These checks do not make transactions atomic across multiple files.
+Concurrent modifications can still require a fresh projection.
+
 ## License
 
 Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).

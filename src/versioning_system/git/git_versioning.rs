@@ -15,11 +15,7 @@ impl GitVersioning {
 
     pub(crate) fn untracked(ignored: bool) -> Self {
         Self {
-            status: if ignored {
-                VersioningStatus::Ignored
-            } else {
-                VersioningStatus::Untracked
-            },
+            status: VersioningStatus::not_tracked(ignored),
             index_entry: None,
         }
     }

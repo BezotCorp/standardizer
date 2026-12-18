@@ -38,7 +38,8 @@ impl ProjectFile {
     }
 
     pub(crate) fn is_tracked(&self) -> bool {
-        self.versioning_status() == Some(VersioningStatus::Tracked)
+        self.versioning_status()
+            .is_some_and(VersioningStatus::is_tracked)
     }
 
     pub(crate) fn git_index_entry(&self) -> Option<&GitIndexEntry> {

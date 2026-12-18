@@ -68,14 +68,21 @@ impl StagingRequest {
 
     /// Persists the validation requirement independently of staging authority.
     pub(crate) fn require_validation(bytes: &[u8]) -> Vec<u8> {
-        if bytes.starts_with(Self::VALIDATION_PREFIX) {
+        let unstaged = bytes.starts_with(Self::UNSTAGED_PREFIX);
+        let request = bytes.strip_prefix(Self::UNSTAGED_PREFIX).unwrap_or(bytes);
+
+        if request.starts_with(Self::VALIDATION_PREFIX) {
             return bytes.to_vec();
         }
 
         let mut encoded = Vec::with_capacity(Self::VALIDATION_PREFIX.len() + bytes.len());
 
+        if unstaged {
+            encoded.extend_from_slice(Self::UNSTAGED_PREFIX);
+        }
+
         encoded.extend_from_slice(Self::VALIDATION_PREFIX);
-        encoded.extend_from_slice(bytes);
+        encoded.extend_from_slice(request);
 
         encoded
     }
@@ -113,6 +120,14 @@ impl StagingRequest {
         let text = str::from_utf8(bytes)?;
         let fields: Vec<&str> = text.split(' ').collect();
         let entry = |mode: &str, object: &str| {
+            if !matches!(object.len(), 40 | 64)
+                || !object
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+            {
+                return None;
+            }
+
             GitFileMode::parse(mode)
                 .map(|mode| GitIndexEntry::new(GitObjectId::new(OsString::from(object)), mode))
         };
@@ -123,8 +138,12 @@ impl StagingRequest {
             [Self::ADMINISTERED, mode, object] => {
                 entry(mode, object).map(|entry| Self::Administered(Some(entry)))
             }
-            [Self::NATIVE, mode, object] => entry(mode, object).map(Self::Native),
-            [Self::FORMATTED, mode, object] => entry(mode, object).map(Self::Formatted),
+            [Self::NATIVE, mode, object] => entry(mode, object)
+                .filter(|entry| entry.mode().is_regular())
+                .map(Self::Native),
+            [Self::FORMATTED, mode, object] => entry(mode, object)
+                .filter(|entry| entry.mode().is_regular())
+                .map(Self::Formatted),
             _ => None,
         };
 

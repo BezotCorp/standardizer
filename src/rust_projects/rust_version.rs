@@ -1,41 +1,19 @@
+use semver::Version;
+
 /// A minimum supported Rust version, as Cargo reads `rust-version`. It is not a
 /// toolchain name: `stable` or `nightly` are not versions.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(crate) struct RustVersion {
-    major: u64,
-    minor: u64,
-    patch: u64,
-}
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct RustVersion(Version);
 
 impl RustVersion {
     /// Accepts `major`, `major.minor` and `major.minor.patch`, without leading
-    /// zeros, pre-release or build metadata.
+    /// zeros, pre-release or build metadata. Missing components are zero.
     pub(crate) fn parse(value: &str) -> Option<Self> {
-        let mut parts = [0; 3];
-        let mut components = value.split('.');
+        let missing = 2usize.checked_sub(value.matches('.').count())?;
+        let completed = format!("{value}{}", ".0".repeat(missing));
+        let version = Version::parse(&completed).ok()?;
 
-        for (part, component) in parts.iter_mut().zip(components.by_ref()) {
-            if component.is_empty()
-                || (component.len() > 1 && component.starts_with('0'))
-                || !component.bytes().all(|byte| byte.is_ascii_digit())
-            {
-                return None;
-            }
-
-            *part = component.parse().ok()?;
-        }
-
-        if components.next().is_some() {
-            return None;
-        }
-
-        let [major, minor, patch] = parts;
-
-        Some(Self {
-            major,
-            minor,
-            patch,
-        })
+        (version.pre.is_empty() && version.build.is_empty()).then_some(Self(version))
     }
 
     /// The first release supporting an edition newer than the implicit one.
@@ -47,10 +25,6 @@ impl RustVersion {
             _ => return None,
         };
 
-        Some(Self {
-            major: 1,
-            minor,
-            patch: 0,
-        })
+        Some(Self(Version::new(1, minor, 0)))
     }
 }

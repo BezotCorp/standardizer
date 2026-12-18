@@ -1,8 +1,9 @@
+use std::{cell::Cell, error::Error, path::Path};
+
 use crate::{
     transactions::{TransactionEntry, TransactionHost},
     versioning_system::{GitRepository, StagingRequest},
 };
-use std::{cell::Cell, error::Error, path::Path};
 
 /// Connects the transaction engine to a Git working tree.
 pub(crate) struct GitTransactionHost<'a> {
@@ -42,6 +43,12 @@ impl TransactionHost for GitTransactionHost<'_> {
 
     fn contains(&self, path: &Path) -> Result<bool, Box<dyn Error>> {
         self.repository.contains_parents(path)
+    }
+
+    fn validate_entry(&self, entry: &TransactionEntry) -> Result<(), Box<dyn Error>> {
+        StagingRequest::decode_with_validation(entry.versioning())?;
+
+        Ok(())
     }
 
     fn can_publish(&self, entry: &TransactionEntry) -> Result<bool, Box<dyn Error>> {

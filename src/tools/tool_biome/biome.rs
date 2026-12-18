@@ -1,8 +1,3 @@
-use crate::{
-    routing,
-    tools::{BiomeInstallation, FormatterProcess, ToolManager, ToolProjection},
-};
-use standardizer_common::tools::Tool;
 use std::{
     error::Error,
     ffi::OsString,
@@ -10,6 +5,12 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+
+use crate::{
+    routing,
+    tools::{BiomeInstallation, FormatterProcess, ToolManager, ToolProjection},
+};
+use standardizer_common::tools::Tool;
 
 pub(crate) struct Biome;
 

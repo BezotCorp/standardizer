@@ -1,7 +1,3 @@
-use crate::tools::tool_configuration;
-use reqwest::blocking::Client;
-use semver::Version;
-use standardizer_common::tools::Tool;
 use std::{
     env,
     error::Error,
@@ -10,6 +6,11 @@ use std::{
     path::{Path, PathBuf},
     process::{self, Command},
 };
+
+use crate::tools::tool_configuration;
+use reqwest::blocking::Client;
+use semver::Version;
+use standardizer_common::tools::Tool;
 
 pub(crate) struct BiomeInstallation;
 

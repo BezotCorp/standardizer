@@ -6,7 +6,7 @@ use crate::{
     rust_projects::RustPlan,
     tools::Biome,
     transactions::{Transaction, TransactionStore},
-    versioning_system::{GitRepository, GitTransactionHost},
+    versioning_system::{GitRepository, GitTransactionHost, StagingRequest},
 };
 
 pub(crate) struct ConformancePipeline;
@@ -78,6 +78,7 @@ impl ConformancePipeline {
                     return Err(error);
                 }
             };
+            changes.retain(|change| StagingRequest::staging_allowed(change.versioning()));
             let natives = changes.len();
             let (formatted, mut passed) = formatted.into_parts();
             changes.extend(formatted);

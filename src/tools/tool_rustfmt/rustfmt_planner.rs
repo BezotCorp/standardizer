@@ -1,5 +1,5 @@
 use crate::{
-    configuration::{Authority, RustProperties},
+    configuration::RustProperties,
     native_correction::NativeCorrection,
     project_file::RepositoryPath,
     rust_projects::{RustResolution, TomlProperty},
@@ -38,7 +38,7 @@ impl RustfmtPlanner {
                 continue;
             }
 
-            if desired.authority() == Authority::Team {
+            if desired.authority().is_team() {
                 administered.insert(path.clone());
             }
 

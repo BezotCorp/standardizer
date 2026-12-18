@@ -318,12 +318,10 @@ impl TransactionStore {
     }
 
     /// Removes entry data only when the recorded phase permits it.
-    /// Directory traversal feeds the bounded cleanup queue progressively.
+    /// All entry data is inspected before the bounded cleanup queue is fed.
     pub(crate) fn clean_entries(&self) -> io::Result<()> {
         if let Some(phase) = self.phase()? {
-            if !phase.modified_nothing()
-                && phase.marker() != TransactionPhase::TransactionCompleted.marker()
-            {
+            if !phase.modified_nothing() && !phase.is_completed() {
                 return Err(io::Error::other(
                     "cannot clean entries during an incomplete transaction",
                 ));
@@ -336,40 +334,53 @@ impl TransactionStore {
             return Ok(());
         }
 
-        let worker = CleanupWorker::start();
+        let allowed = [
+            Self::CONTENT,
+            Self::FILE_PATH,
+            Self::BEFORE,
+            Self::AFTER,
+            Self::PATCH,
+            Self::VERSIONING,
+        ];
 
-        let traversal = (|| -> io::Result<()> {
-            for directory in directories {
-                Self::validate_directory(&directory)?;
+        // Complete the inspection before authorizing any removal.
+        let mut entries = Vec::with_capacity(directories.len());
 
-                for file in fs::read_dir(&directory)? {
-                    let file = file?;
+        for directory in directories {
+            Self::validate_directory(&directory)?;
 
-                    if file.file_type()?.is_dir() {
-                        return Err(io::Error::other(format!(
-                            "unexpected directory in transaction entry: {}",
-                            file.path().display()
-                        )));
-                    }
+            let mut files = Vec::new();
 
-                    worker.remove(file.path());
+            for file in fs::read_dir(&directory)? {
+                let file = file?;
+                let name = file.file_name();
+
+                if !file.file_type()?.is_file()
+                    || !name.to_str().is_some_and(|name| allowed.contains(&name))
+                {
+                    return Err(io::Error::other(format!(
+                        "unexpected transaction data: {}",
+                        file.path().display()
+                    )));
                 }
 
-                worker.remove(directory);
+                files.push(file.path());
             }
 
-            Ok(())
-        })();
-
-        let cleanup = worker.finish();
-
-        match (traversal, cleanup) {
-            (Ok(()), result) => result,
-            (Err(error), Ok(())) => Err(error),
-            (Err(traversal), Err(cleanup)) => Err(io::Error::other(format!(
-                "transaction traversal failed: {traversal}; cleanup failed: {cleanup}"
-            ))),
+            entries.push((directory, files));
         }
+
+        let worker = CleanupWorker::start();
+
+        for (directory, files) in entries {
+            for file in files {
+                worker.remove(file);
+            }
+
+            worker.remove(directory);
+        }
+
+        worker.finish()
     }
 
     /// Ends the transaction: its data is gone, the last marker is removed last,
@@ -470,6 +481,25 @@ impl TransactionStore {
                     )));
                 }
 
+                let name = entry.file_name();
+
+                let number = name
+                    .to_str()
+                    .and_then(|name| name.parse::<usize>().ok())
+                    .ok_or_else(|| {
+                        io::Error::other(format!(
+                            "invalid transaction entry number: {}",
+                            entry.path().display()
+                        ))
+                    })?;
+
+                if name != format!("{number:06}").as_str() {
+                    return Err(io::Error::other(format!(
+                        "non-canonical transaction entry: {}",
+                        entry.path().display()
+                    )));
+                }
+
                 Ok(entry.path())
             })
             .collect()
@@ -511,7 +541,9 @@ impl TransactionStore {
             && components.next().is_some_and(|component| {
                 let name = component.as_os_str().to_string_lossy();
 
-                name.eq_ignore_ascii_case("transactions") || name.eq_ignore_ascii_case("prepared")
+                name.eq_ignore_ascii_case("transactions")
+                    || name.eq_ignore_ascii_case("prepared")
+                    || name.eq_ignore_ascii_case("rustfmt-projection")
             })
         {
             return Err(format!(

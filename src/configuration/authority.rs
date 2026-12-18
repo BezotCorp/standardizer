@@ -8,6 +8,12 @@ pub(crate) enum Authority {
     Developer,
 }
 
+impl Authority {
+    pub(crate) fn is_team(self) -> bool {
+        self == Self::Team
+    }
+}
+
 impl fmt::Display for Authority {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {

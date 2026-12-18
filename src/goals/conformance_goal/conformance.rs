@@ -221,21 +221,22 @@ impl Conformance {
             }
         }
 
-        let changes = changes
-            .into_iter()
-            .map(|(path, before, after, entry)| {
-                let request = StagingRequest::formatted(entry, true);
-                let versioning = StagingRequest::require_validation(&request.encode());
+        // Publishing a correction that cannot be staged would turn it
+        // into an apparent developer modification on the next invocation.
+        // Leave ordinary sources untouched until projection succeeds.
+        let changes = if passed {
+            changes
+                .into_iter()
+                .map(|(path, before, after, entry)| {
+                    let request = StagingRequest::formatted(entry, true);
+                    let versioning = StagingRequest::require_validation(&request.encode());
 
-                let versioning = if passed {
-                    versioning
-                } else {
-                    StagingRequest::without_staging(&versioning)
-                };
-
-                PlannedChange::new(path, Some(before), Some(after), versioning)
-            })
-            .collect();
+                    PlannedChange::new(path, Some(before), Some(after), versioning)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         Ok((Formatting::new(changes, passed), biome))
     }

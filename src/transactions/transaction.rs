@@ -114,7 +114,7 @@ impl Transaction {
         if phase.is_versioned() {
             store.require_reprojection()?;
 
-            if phase.marker() != TransactionPhase::TransactionCompleted.marker() {
+            if !phase.is_completed() {
                 store.advance(TransactionPhase::TransactionCompleted)?;
             }
 
@@ -150,6 +150,15 @@ impl Transaction {
         entries: &[TransactionEntry],
         phase: TransactionPhase,
     ) -> Result<Vec<Publication>, Box<dyn Error>> {
+        for entry in entries {
+            host.validate_entry(entry).map_err(|error| {
+                format!(
+                    "invalid versioning instructions for {}: {error}",
+                    entry.path().display()
+                )
+            })?;
+        }
+
         let publications: Vec<Publication>;
 
         if !phase.is_applied() {

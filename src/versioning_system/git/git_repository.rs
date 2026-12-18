@@ -499,11 +499,11 @@ impl GitRepository {
     }
 
     fn pending_deletions(&self, policy: DeletionPolicy) -> Result<Vec<PathBuf>, Box<dyn Error>> {
-        if policy == DeletionPolicy::Never {
+        if policy.is_never() {
             return Ok(Vec::new());
         }
 
-        let isolated = policy == DeletionPolicy::OnlyDeletionsRemaining;
+        let isolated = policy.is_only_deletions_remaining();
         let output = Self::output(self.git().args([
             "status",
             "--porcelain=v1",
@@ -535,7 +535,11 @@ impl GitRepository {
                 let path = PathBuf::from(Self::os_string(record[3..].to_vec())?);
                 let file = self.untracked_file(path, index == b'!');
 
-                if isolated && file.versioning_status() == Some(VersioningStatus::Untracked) {
+                if isolated
+                    && file
+                        .versioning_status()
+                        .is_some_and(VersioningStatus::is_untracked)
+                {
                     return Ok(Vec::new());
                 }
 

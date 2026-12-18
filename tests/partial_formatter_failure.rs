@@ -99,8 +99,24 @@ fn partial_formatter_failure() -> Result<(), Box<dyn Error>> {
         let disk = fs::read(root.join("example.rs"))?;
         let index = git(&["show", ":example.rs"])?;
 
-        assert!(disk == original || disk == formatted);
-        assert!(index == original || index == formatted);
+        assert_eq!(disk, original);
+        assert_eq!(index, original);
+
+        fs::write(root.join("invalid.rs"), "fn main() {}\n")?;
+        git(&["add", "--", "invalid.rs"])?;
+
+        let retry = command(env!("CARGO_BIN_EXE_standardizer"))
+            .arg("fix")
+            .output()?;
+
+        assert!(
+            retry.status.success(),
+            "{}",
+            String::from_utf8_lossy(&retry.stderr)
+        );
+
+        assert_eq!(fs::read(root.join("example.rs"))?, formatted);
+        assert_eq!(git(&["show", ":example.rs"])?, formatted);
 
         assert_eq!(git(&["rev-parse", "HEAD"])?, head);
 

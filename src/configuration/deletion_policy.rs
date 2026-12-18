@@ -7,6 +7,14 @@ pub(crate) enum DeletionPolicy {
 }
 
 impl DeletionPolicy {
+    pub(crate) fn is_never(self) -> bool {
+        self == Self::Never
+    }
+
+    pub(crate) fn is_only_deletions_remaining(self) -> bool {
+        self == Self::OnlyDeletionsRemaining
+    }
+
     /// The value as written in a configuration file.
     pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
