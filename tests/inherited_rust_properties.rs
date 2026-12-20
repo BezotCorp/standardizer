@@ -10,7 +10,16 @@ fn inherited_rust_properties() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2021",
+            "--crate",
+            "engine",
+            "inherit",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -72,13 +81,8 @@ fn inherited_rust_properties() -> Result<(), Box<dyn Error>> {
                 "engine/Cargo.toml",
                 "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition.workspace = true\nrust-version.workspace = true\n",
             ),
-            ("engine/src/lib.rs", ""),
         ] {
             let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
             fs::write(path, content)?;
         }
@@ -89,7 +93,7 @@ fn inherited_rust_properties() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"edition":"2024","rust_version":"1.85"}}"#,
+            r#"{"rust":{"edition":"2024","min_version":"1.85"}}"#,
         )?;
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))

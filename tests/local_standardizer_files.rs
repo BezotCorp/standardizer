@@ -63,14 +63,13 @@ fn local_standardizer_files() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        fs::create_dir_all(root.join(".standardizer/transactions"))?;
+        fs::create_dir_all(root.join(".standardizer"))?;
 
         for (path, content) in [
             (".gitignore", "/target\n.standardizer/\n"),
             (".standardizer/team.json", "{}"),
             (".standardizer/dev.json", "{}"),
             (".standardizer/notes.txt", "local\n"),
-            (".standardizer/transactions/transaction_persisted", ""),
         ] {
             fs::write(root.join(path), content)?;
         }

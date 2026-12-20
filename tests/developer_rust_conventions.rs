@@ -1,7 +1,7 @@
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
 #[test]
-fn team_rust_authority() -> Result<(), Box<dyn Error>> {
+fn developer_rust_conventions() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
     for (key, _) in env::vars_os() {
@@ -10,7 +10,9 @@ fn team_rust_authority() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2018"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -63,21 +65,10 @@ fn team_rust_authority() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        for (path, content) in [
-            (
-                "Cargo.toml",
-                "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2018\"\n\n[workspace]\n",
-            ),
-            ("src/lib.rs", "pub fn engine() {}\n"),
-        ] {
-            let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-
-            fs::write(path, content)?;
-        }
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2018\"\n\n[workspace]\n",
+        )?;
 
         git(&["add", "--all"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;
@@ -94,6 +85,35 @@ fn team_rust_authority() -> Result<(), Box<dyn Error>> {
             r#"{"rust":{"edition":"2021"}}"#,
         )?;
 
+        let manifest = fs::read(root.join("Cargo.toml"))?;
+        let index = git(&["ls-files", "--stage"])?;
+
+        // Personal preferences cannot shape the repository: the developer
+        // configuration has no Rust conventions, and a team convention is not
+        // applied while it is invalid.
+        for command_name in ["check", "fix"] {
+            let output = command(env!("CARGO_BIN_EXE_standardizer"))
+                .arg(command_name)
+                .output()?;
+            let stderr = String::from_utf8_lossy(&output.stderr);
+
+            assert!(!output.status.success(), "{command_name}: {stderr}");
+            assert!(
+                stderr.contains(
+                    "'rust' cannot be declared in the developer configuration: it belongs to .standardizer/team.json"
+                ),
+                "{command_name}: {stderr}"
+            );
+            assert_eq!(fs::read(root.join("Cargo.toml"))?, manifest);
+            assert_eq!(git(&["ls-files", "--stage"])?, index);
+        }
+
+        // Personal preferences of their own remain accepted.
+        fs::write(
+            root.join(".standardizer/dev.json"),
+            r#"{"versioning":{"automatic_deletions":"never"}}"#,
+        )?;
+
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
             .arg("fix")
             .output()?;
@@ -103,9 +123,7 @@ fn team_rust_authority() -> Result<(), Box<dyn Error>> {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-
         assert!(fs::read_to_string(root.join("Cargo.toml"))?.contains(r#"edition = "2024""#));
-        assert!(String::from_utf8_lossy(&output.stderr).contains("team configuration, language"));
         Ok(())
     });
 

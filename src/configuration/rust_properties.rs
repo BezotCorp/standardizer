@@ -1,71 +1,56 @@
-use crate::{configuration::ConfigurationObject, rust_projects::RustVersion};
+use crate::{
+    configuration::ConfigurationObject,
+    rust_projects::{RustEdition, RustVersion},
+};
 use std::error::Error;
 
-/// Rust conventions that can be declared at every level.
+/// Rust conventions that can be declared at every level. Everything else is
+/// deduced from them.
 #[derive(Debug, Default)]
 pub(crate) struct RustProperties {
-    edition: Option<String>,
-    toolchain: Option<String>,
-    rust_version: Option<String>,
-    resolver: Option<String>,
+    version: Option<String>,
+    min_version: Option<RustVersion>,
+    edition: Option<RustEdition>,
 }
 
 impl RustProperties {
-    pub(crate) const NAMES: [&str; 4] = ["edition", "toolchain", "rust_version", "resolver"];
+    pub(crate) const NAMES: [&str; 3] = ["version", "min_version", "edition"];
 
     pub(crate) fn parse(object: &ConfigurationObject<'_>) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
-            edition: object.string(
-                "edition",
-                |value| matches!(value, "2015" | "2018" | "2021" | "2024"),
-                "\"2015\", \"2018\", \"2021\" or \"2024\"",
-            )?,
-            toolchain: object.string(
-                "toolchain",
+            version: object.string(
+                "version",
                 Self::valid_toolchain,
-                "a Rustup toolchain name such as \"stable\" or \"1.85.0\"",
+                "a Rust release such as \"1.85.0\" or a channel such as \"stable\"",
             )?,
-            rust_version: object.string(
-                "rust_version",
-                Self::valid_rust_version,
-                "a version such as \"1.85\" or \"1.85.0\"",
+            min_version: object.parsed(
+                "min_version",
+                RustVersion::of_toolchain,
+                "a Rust release such as \"1.80\" or \"1.80.0\"",
             )?,
-            resolver: object.string(
-                "resolver",
-                |value| matches!(value, "1" | "2" | "3"),
-                "\"1\", \"2\" or \"3\"",
-            )?,
+            edition: object.parsed("edition", RustEdition::parse, RustEdition::EXPECTED)?,
         })
     }
 
     /// Whether at least one convention is written.
     pub(crate) fn declared(&self) -> bool {
-        [
-            &self.edition,
-            &self.toolchain,
-            &self.rust_version,
-            &self.resolver,
-        ]
-        .iter()
-        .any(|property| property.is_some())
+        self.version.is_some() || self.min_version.is_some() || self.edition.is_some()
     }
 
-    pub(crate) fn edition(&self) -> Option<&String> {
+    /// The toolchain: a release, or a channel such as `stable`.
+    pub(crate) fn version(&self) -> Option<&String> {
+        self.version.as_ref()
+    }
+
+    pub(crate) fn min_version(&self) -> Option<&RustVersion> {
+        self.min_version.as_ref()
+    }
+
+    pub(crate) fn edition(&self) -> Option<&RustEdition> {
         self.edition.as_ref()
     }
 
-    pub(crate) fn toolchain(&self) -> Option<&String> {
-        self.toolchain.as_ref()
-    }
-
-    pub(crate) fn rust_version(&self) -> Option<&String> {
-        self.rust_version.as_ref()
-    }
-
-    pub(crate) fn resolver(&self) -> Option<&String> {
-        self.resolver.as_ref()
-    }
-
+    /// A name Rustup accepts for a toolchain.
     fn valid_toolchain(value: &str) -> bool {
         value
             .bytes()
@@ -74,9 +59,5 @@ impl RustProperties {
             && value
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"._+-".contains(&byte))
-    }
-
-    fn valid_rust_version(value: &str) -> bool {
-        value.contains('.') && RustVersion::parse(value).is_some()
     }
 }

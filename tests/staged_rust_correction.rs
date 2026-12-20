@@ -10,7 +10,9 @@ fn staged_rust_correction() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2018"])
+        .output()?;
 
     assert!(
         preparation.status.success(),

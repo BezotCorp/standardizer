@@ -1,6 +1,4 @@
-use crate::{
-    configuration::Authority, native_correction::NativeCorrection, rust_projects::TomlProperty,
-};
+use crate::{native_correction::NativeCorrection, rust_projects::TomlProperty};
 use std::{
     error::Error,
     path::{Path, PathBuf},
@@ -64,8 +62,9 @@ impl CargoManifest {
         self.document.as_mut().map_err(|error| error.clone().into())
     }
 
-    pub(crate) fn administer(&mut self, authority: Authority) {
-        self.administered |= authority.is_team();
+    /// Marks the manifest as governed by a team convention.
+    pub(crate) fn administer(&mut self) {
+        self.administered = true;
     }
 
     pub(crate) fn administered(&self) -> bool {
@@ -153,6 +152,42 @@ impl CargoManifest {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The entries this manifest inherits from its workspace, which Cargo
+    /// understands since Rust 1.64.
+    pub(crate) fn inherited_entries(&self) -> Vec<String> {
+        let inherits = |item: &Item| {
+            item.as_table_like()
+                .and_then(|table| table.get("workspace"))
+                .and_then(Item::as_bool)
+                == Some(true)
+        };
+        let mut entries = Vec::new();
+
+        if let Some(package) = self.item(&["package"]).and_then(Item::as_table_like) {
+            entries.extend(
+                package
+                    .iter()
+                    .filter(|(_, item)| inherits(item))
+                    .map(|(key, _)| format!("package.{key}")),
+            );
+        }
+
+        if self.item(&["lints"]).is_some_and(inherits) {
+            entries.push("lints".to_owned());
+        }
+
+        for (kind, table) in self.dependency_tables(&Self::DEPENDENCY_KINDS) {
+            entries.extend(
+                table
+                    .iter()
+                    .filter(|(_, item)| inherits(item))
+                    .map(|(name, _)| format!("{kind}.{name}")),
+            );
+        }
+
+        entries
     }
 
     /// Dependency tables of every kind, including the platform-specific ones.

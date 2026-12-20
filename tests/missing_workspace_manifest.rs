@@ -10,7 +10,9 @@ fn missing_workspace_manifest() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", "services/engine", "2024"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -63,23 +65,10 @@ fn missing_workspace_manifest() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        fs::remove_file(root.join("Cargo.toml"))?;
-
-        for (path, content) in [
-            (
-                "services/engine/Cargo.toml",
-                "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-            ),
-            ("services/engine/src/lib.rs", ""),
-        ] {
-            let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-
-            fs::write(path, content)?;
-        }
+        fs::write(
+            root.join("services/engine/Cargo.toml"),
+            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )?;
 
         git(&["add", "--all"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;
@@ -87,7 +76,7 @@ fn missing_workspace_manifest() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"workspaces":{"services":{"members":["engine"],"resolver":"3"}}}}"#,
+            r#"{"rust":{"workspaces":{"services":{"members":["engine"],"edition":"2024"}}}}"#,
         )?;
 
         let check = command(env!("CARGO_BIN_EXE_standardizer"))
@@ -126,6 +115,8 @@ fn missing_workspace_manifest() -> Result<(), Box<dyn Error>> {
         );
 
         let metadata = command("cargo")
+            .env("RUSTUP_TOOLCHAIN", "stable")
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .args(["metadata", "--no-deps", "--offline", "--format-version=1"])
             .args(["--manifest-path", "services/Cargo.toml"])
             .output()?;

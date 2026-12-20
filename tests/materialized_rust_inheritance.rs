@@ -10,7 +10,19 @@ fn materialized_rust_inheritance() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2021",
+            "--crate",
+            "crates/shared",
+            "2021",
+            "--crate",
+            "crates/parser",
+            "inherit",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -73,18 +85,12 @@ fn materialized_rust_inheritance() -> Result<(), Box<dyn Error>> {
                 "crates/shared/Cargo.toml",
                 "[package]\nname = \"shared\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
             ),
-            ("crates/shared/src/lib.rs", ""),
             (
                 "crates/parser/Cargo.toml",
-                "[package]\nname = \"parser\"\nversion.workspace = true\nedition.workspace = true\nreadme.workspace = true\n\n[dependencies]\nshared.workspace = true\n\n[lints]\nworkspace = true\n",
+                "[package]\nname = \"parser\"\nversion.workspace = true # keep version\nedition.workspace = true\nreadme.workspace = true\n\n[dependencies]\nshared.workspace = true # keep dependency\n\n[lints]\nworkspace = true\n",
             ),
-            ("crates/parser/src/lib.rs", ""),
         ] {
             let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
             fs::write(path, content)?;
         }
@@ -108,11 +114,12 @@ fn materialized_rust_inheritance() -> Result<(), Box<dyn Error>> {
         let parser = fs::read_to_string(root.join("crates/parser/Cargo.toml"))?;
 
         for expected in [
-            "version = \"1.2.3\"",
+            "version = \"1.2.3\" # keep version",
             "edition = \"2021\"",
             "readme = \"../../README.md\"",
             "path = \"../../crates/shared\"",
             "unsafe_code = \"forbid\"",
+            "# keep dependency",
         ] {
             assert!(parser.contains(expected), "{expected}: {parser}");
         }
@@ -120,6 +127,8 @@ fn materialized_rust_inheritance() -> Result<(), Box<dyn Error>> {
         assert!(!parser.contains("workspace = true"), "{parser}");
 
         let metadata = command("cargo")
+            .env("RUSTUP_TOOLCHAIN", "stable")
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .args(["metadata", "--offline", "--format-version=1"])
             .args(["--manifest-path", "crates/parser/Cargo.toml"])
             .output()?;

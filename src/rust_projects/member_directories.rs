@@ -1,11 +1,13 @@
-use crate::{project_files::RepositoryPath, versioning_system::GitRepository};
+use crate::{
+    project_files::RepositoryPath, rust_projects::MemberPatterns, versioning_system::GitRepository,
+};
 use globset::GlobBuilder;
 use std::{
     collections::BTreeSet,
     error::Error,
     ffi::OsStr,
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 /// The directories a member glob may match on disk, manifest or not.
@@ -21,29 +23,30 @@ impl MemberDirectories {
             return Ok(Vec::new());
         };
 
-        let pattern = pattern.to_string_lossy().replace('\\', "/");
-        let components: Vec<&str> = pattern
-            .split('/')
-            .filter(|part| !part.is_empty() && *part != ".")
-            .collect();
+        // The literal prefix stays a native path: only the components from the
+        // first glob on are text, and they come from the member itself.
+        let mut base = PathBuf::new();
+        let mut components = Vec::new();
 
-        let literal = components
-            .iter()
-            .take_while(|part| !part.contains(['*', '?', '[']))
-            .count();
+        for component in pattern.components() {
+            let Component::Normal(name) = component else {
+                continue;
+            };
 
-        let base = PathBuf::from(components[..literal].join("/"));
+            match name.to_str() {
+                Some(text) if !components.is_empty() || MemberPatterns::is_glob(text) => {
+                    components.push(text);
+                }
+                _ if components.is_empty() => base.push(name),
+                _ => return Err(format!("cannot represent member glob \"{glob}\"").into()),
+            }
+        }
+
         let mut found = BTreeSet::new();
         let mut visited = BTreeSet::new();
 
         if repository.contains_directory(&base)? {
-            Self::walk(
-                repository,
-                &base,
-                &components[literal..],
-                &mut found,
-                &mut visited,
-            )?;
+            Self::walk(repository, &base, &components, &mut found, &mut visited)?;
         }
 
         Ok(found.into_iter().collect())

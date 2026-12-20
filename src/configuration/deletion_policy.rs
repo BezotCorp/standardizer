@@ -20,6 +20,15 @@ impl DeletionPolicy {
         }
     }
 
+    /// The value as written in a configuration file.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::OnlyDeletionsRemaining => "only_deletions_remaining",
+            Self::Always => "always",
+        }
+    }
+
     /// Whether deletions may be staged automatically at all.
     pub(crate) fn stages_deletions(self) -> bool {
         self != Self::Never

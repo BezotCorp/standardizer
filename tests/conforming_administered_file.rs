@@ -10,7 +10,9 @@ fn conforming_administered_file() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2024"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -80,7 +82,7 @@ fn conforming_administered_file() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/dev.json"),
-            r#"{"rust":{"edition":"2024"}}"#,
+            r#"{"versioning":{"automatic_deletions":"always"}}"#,
         )?;
 
         let index = git(&["ls-files", "--stage", "--", "Cargo.toml"])?;

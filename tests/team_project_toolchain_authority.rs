@@ -10,7 +10,19 @@ fn team_project_toolchain_authority() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2021",
+            "--crate",
+            "engine",
+            "2024",
+            "--crate",
+            "parser",
+            "2021",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -79,10 +91,6 @@ fn team_project_toolchain_authority() -> Result<(), Box<dyn Error>> {
         ] {
             let path = root.join(path);
 
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-
             fs::write(path, content)?;
         }
 
@@ -96,7 +104,7 @@ fn team_project_toolchain_authority() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"projects":{"parser":{"toolchain":"stable"}}}}"#,
+            r#"{"rust":{"projects":{"parser":{"version":"stable"}}}}"#,
         )?;
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))

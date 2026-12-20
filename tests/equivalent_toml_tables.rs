@@ -10,7 +10,16 @@ fn equivalent_toml_tables() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2021",
+            "--crate",
+            "engine",
+            "2021",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -84,11 +93,8 @@ opt-level = 3
 package = { engine = { debug = false, opt-level = 2 } }
 "#;
 
-        fs::create_dir_all(root.join("engine/src"))?;
-
         fs::write(root.join("Cargo.toml"), workspace)?;
         fs::write(root.join("engine/Cargo.toml"), package)?;
-        fs::write(root.join("engine/src/lib.rs"), "")?;
 
         git(&["add", "--all"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;

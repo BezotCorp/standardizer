@@ -10,7 +10,17 @@ fn manifestless_rust_member() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--crate",
+            ".",
+            "2018",
+            "--crate",
+            "crates/engine",
+            "2015",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -69,9 +79,9 @@ fn manifestless_rust_member() -> Result<(), Box<dyn Error>> {
         )?;
 
         git(&["add", "--all"])?;
+        git(&["rm", "--cached", "-r", "--", "crates/engine"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;
 
-        fs::create_dir_all(root.join("crates/engine/src"))?;
         fs::create_dir_all(root.join("crates/notes"))?;
         fs::write(
             root.join("crates/engine/Cargo.toml"),

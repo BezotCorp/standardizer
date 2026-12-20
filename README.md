@@ -28,7 +28,7 @@ standardizer resume
 
 **Do not modify the repository while `fix` or `resume` is running.** Standardizer reminds you when either command starts.
 
-`resume` completes an interrupted correction and computes a fresh projection when recovery requires it. If no recovery or reprojection is pending, it does not start a new correction.
+`resume` completes an interrupted correction. It prepares the repository exactly as `fix` does (protection of `.standardizer`, then recovery), under the same lock, and completes persisted corrections without a new repository-wide projection when possible. A lost, incomplete or divergent projection is recomputed because native corrections and formatter results may depend on other files. Without an interrupted correction it succeeds and changes nothing else. `fix` performs the same preparation, then corrects the whole repository.
 
 ### Administered files
 
@@ -38,14 +38,14 @@ A file is **administered** when at least one property declared in `.standardizer
 
 ### File protection
 
-Every other file, including native files corrected by the developer configuration only, is protected. Standardizer does not stage:
+Every other file is protected. Standardizer does not stage:
 
 - Untracked files.
 - Tracked files with unstaged modifications.
 - Partially staged files.
 - Files whose content, type, executable mode or index entry changes unexpectedly during processing, when those changes can be detected.
 
-Formatters only process tracked files matching the Git index. A native file corrected by the developer configuration is written whatever its state, and staged only if it matched the index beforehand; otherwise it is reported as `left unstaged`. If a formatter reports an error, no formatted source is staged.
+Formatters only process tracked files matching the Git index. Every native correction applies a team convention, so the files it touches are administered. If a formatter reports an error, no formatted source is staged, and a native correction the formatter could not process is not published.
 
 Files are staged one by one with Git's own commands. Standardizer never writes the index or creates Git locks itself. A temporary Git index lock is retried for up to ten seconds, with file and index revalidation before each attempt; Standardizer never removes it. An administered file is not staged if its index entry changed during the operation.
 
@@ -79,11 +79,14 @@ Transaction storage is located at the root of the working tree:
 │   │   └── content
 │   └── ...
 └── transactions/
-    ├── .gitignore
     ├── entry_count
     ├── reprojection_required
+    ├── deletions_required
     └── <phase marker>
 ```
+
+Both are excluded from Git by the rules of `.standardizer`, installed before
+either is created; the transaction engine itself writes no Git rule.
 
 The two directories have distinct responsibilities:
 
@@ -132,9 +135,14 @@ The persisted entry count, paths, digests and patch structure are checked
 before publication. The result of applying each patch is checked against
 its expected digest before the corresponding file is published.
 
-The `reprojection_required` marker is independent of the transaction phase.
-It records that the overall correction still requires completion, including
-fresh projection when necessary and automatic deletion staging.
+The two pending-work markers are independent of transaction phases:
+
+- `reprojection_required`: preparation was lost, incomplete or divergent;
+  a fresh projection is needed. Older runs used this marker for all pending
+  work; they are recovered conservatively by making a fresh projection.
+- `deletions_required`: the automatic Git deletion pass has not finished.
+  A completed transaction can resume this pass without running formatters.
+  The current deletion policy and Git eligibility are checked again.
 
 #### File publication
 
@@ -175,10 +183,16 @@ repository again.**
 interrupted transaction before computing a fresh correction. `check`
 does not perform recovery.
 
+Before anything else, `fix` and `resume` bring the index in line with the
+policy of `.standardizer` (see [Protection of `.standardizer`](#protection-of-standardizer)).
+This runs before recovery and before the configuration is read: neither an
+invalid configuration nor damaged transaction data prevents it.
+
+If several phase markers coexist, the most advanced one governs.
+
 Before `transaction_persisted`, no planned file correction has been
 published. Incomplete preparation data is discarded and the correction
-is computed again. Local exclusion rules and Git index maintenance may
-already have occurred.
+is computed again.
 
 Once the transaction has been persisted, recovery uses its recorded phase
 and the actual state of the destination files.
@@ -223,8 +237,9 @@ file correction has been published.
 
 The cleanup thread finishes before another transaction can start.
 
-A pending reprojection marker may remain after the transaction data has
-been removed. It is cleared after the overall correction succeeds.
+Pending-work markers may remain after transaction data has been removed.
+The deletion marker is cleared after the Git deletion pass finishes; the
+reprojection marker is cleared after the overall correction succeeds.
 
 If an unrecoverable transaction must be abandoned manually, stop all
 Standardizer operations before removing both `.standardizer/prepared/`
@@ -287,7 +302,11 @@ standardizer tools ui
 standardizer tools status
 ```
 
-The graphical tool manager displays:
+Every tool operation acts in a **context**: the repository, the project directory and the Rust toolchain the conventions select there. `check`, `fix`, `tools status`, `tools install|reinstall|uninstall` and the graphical interface resolve tools through this single mechanism, so the Rustfmt displayed is the one that runs and the one an operation installs or removes. The command line uses the context of the current directory; the graphical interface uses the displayed scope.
+
+`check` never installs a tool and never offers to. When a compatible tool is missing, only `fix` offers to install it, interactively.
+
+The graphical interface displays, for the selected tool:
 
 - Required and active versions.
 - Active executable source and path.
@@ -325,13 +344,13 @@ standardizer tools reinstall rustfmt
 standardizer tools uninstall rustfmt
 ```
 
-Rustfmt is managed through Rustup and belongs to the active Rust toolchain.
+Rustfmt is managed through Rustup and belongs to the toolchain of the context: the one the conventions select, or else the one Rustup selects natively in the directory.
+
+When a toolchain is selected, its Rustfmt is resolved explicitly with `rustup which --toolchain`, so a standalone `rustc` or `rustfmt` found first in `PATH` cannot stand in for it. Rustup proxies run with `RUSTUP_AUTO_INSTALL=0`: a toolchain is never downloaded.
 
 Standardizer does not distribute its own copy of Rustfmt or impose a specific Rustfmt version.
 
-The tool manager detects the installed version dynamically, including after an external Rust toolchain update.
-
-Unlike Biome, Rustfmt is a shared toolchain component. Reinstalling or uninstalling it can affect other projects and applications using the active Rust toolchain.
+Unlike Biome, Rustfmt is a shared toolchain component. Reinstalling or uninstalling it can affect other projects and applications using that toolchain.
 
 Rustfmt reinstallation removes the existing component before installing it again. If installation fails, Rustfmt may remain unavailable.
 
@@ -344,7 +363,7 @@ The graphical interface displays operation-specific warnings:
 - Orange warnings for reinstallation.
 - Red warnings for uninstallation.
 
-Warnings distinguish between Standardizer-managed Biome installations and shared Rustup components.
+Warnings distinguish between Standardizer-managed Biome installations and shared Rustup components. The command line and the graphical interface show the same warnings.
 
 For non-interactive command-line usage, confirmation can be provided explicitly:
 
@@ -358,30 +377,34 @@ standardizer tools uninstall rustfmt --yes
 
 The `--yes` option bypasses interactive confirmation but does not suppress operation warnings.
 
+### Graphical interface
+
+`standardizer tools` opens the graphical interface. It:
+
+- Opens a repository from any of its directories, using the root Git reports.
+- Lists the scopes the Cargo discovery finds: the repository, each workspace, each package.
+- Shows the effective Rust conventions of the selected scope, declared and deduced, with their origin, computed by the same resolution as `fix`.
+- Edits `team.json` and `dev.json` at their prescribed paths, as fields for the common optional properties and as JSON for the rest; an empty field leaves the property absent. Content is validated by the same parser as `fix`, and saved through a complete temporary file renamed in place, only if the file did not change since it was loaded and no correction is running.
+- Manages the tools of the selected scope, as described above.
+
 #### Help and version
 
 `standardizer --help` (or `<command> --help`) prints usage, and `standardizer --version` prints the installed version.
 
 ## Configuration
 
-Standardizer supports two optional JSON configuration files located at the root of the Git repository:
+Standardizer supports two optional JSON configuration files located at the root of the Git repository, with distinct schemas:
 
-| File                      | Purpose                          |
-| ------------------------- | -------------------------------- |
-| `.standardizer/team.json` | Shared repository configuration  |
-| `.standardizer/dev.json`  | Personal developer configuration |
+| File                      | Purpose                                      | Accepted properties  |
+| ------------------------- | -------------------------------------------- | -------------------- |
+| `.standardizer/team.json` | Team conventions, versioned and shared       | `versioning`, `rust` |
+| `.standardizer/dev.json`  | Personal preferences, local, never versioned | `versioning`         |
 
-Configuration properties are resolved individually in the following order:
+Conventions that shape the repository (Rust releases, editions, workspaces, members, standalone projects) belong to the team alone: declaring `rust` in `dev.json` is an error. A property both files accept is taken from the team configuration first, then from the developer configuration, then from its default.
 
-1. Team configuration.
-2. Developer configuration.
-3. Default values.
+Neither configuration file is required. All configuration properties are optional. An empty configuration object is valid. Properties that are not declared use their native configuration or default behavior, as applicable.
 
-Neither configuration file is required. All configuration properties are optional.
-
-An empty configuration object is valid. Properties that are not declared use their native configuration or default behavior, as applicable.
-
-Invalid JSON, unknown properties and unsupported values cause the operation to fail before applying corrections.
+Invalid JSON, duplicate properties, unknown properties and unsupported values cause the operation to fail before applying corrections.
 
 ### Versioning
 
@@ -417,50 +440,48 @@ The former root-level `deletion` property is no longer supported.
 
 ### Protection of `.standardizer`
 
-`.standardizer/team.json` is the only file of that directory meant to be shared. Everything else, including the developer configuration and transaction data, stays local and must not be committed.
+`.standardizer/team.json` is the only file of that directory that may be versioned. Everything else it holds, including developer configuration and transaction data, is local.
 
-When a `fix` can proceed, Standardizer:
+A single definition of the rules feeds both destinations:
 
-- Adds these rules to the repository's local exclusions in `.git/info/exclude`, along with `/.standardizer/dev.json`:
+```gitignore
+!/.standardizer/
+/.standardizer/*
+!/.standardizer/team.json
+```
 
-  ```gitignore
-  !/.standardizer/
-  /.standardizer/*
-  !/.standardizer/team.json
-  ```
+- `fix` and `resume` first append them to the local exclusions (`git rev-parse --git-path info/exclude`), before any Standardizer storage is created, then remove from the index, with `git rm --cached`, every tracked path of `.standardizer` except `team.json`. Local files stay on disk. This happens before recovery and before reading the configuration, does not depend on the content of the files, and waits for a temporary Git index lock like any other index update.
+- When the repository uses `.standardizer`, the same rules are added to the root `.gitignore` through the common projection and publication mechanism, so that every clone is protected. The file is staged as a whole, like an administered file.
 
-- Removes from the Git index every tracked file of `.standardizer` except `team.json`, without deleting the local files.
-- Adds the same rules to the root `.gitignore`, when the repository uses `.standardizer`, so that every clone is protected. The file is created if needed and **staged as a whole**, including personal modifications, so that the protection is committed.
+Existing rules, Standardizer's or foreign, are preserved and the rules are not duplicated. The first rule cancels a former exclusion of the whole directory, which would otherwise keep `team.json` from being shared. Standardizer creates no other exclusion file.
 
-Existing lines are preserved and the rules are not duplicated. The first rule cancels a former exclusion of the whole directory, which would otherwise keep `team.json` from being shared.
+Untracking only changes the index. Before recovery the Git adapter refuses to replay storage still present both on disk and in HEAD. Move imported storage aside before retrying. Unmarked prepared entries are preserved and reported.
 
-Tracked transaction data is the exception. If either `.standardizer/prepared/` or `.standardizer/transactions/` contains tracked data, neither directory is trusted for recovery. Both storage locations are discarded after validation, and their tracked entries are removed from the Git index. Standardizer requests a fresh projection instead of applying transaction data originating from another working copy.
-
-Standardizer does not rewrite Git history. Running `check` does not modify configuration files, `.gitignore`, Git exclusions or the Git index.
+Standardizer does not rewrite Git history. `check` modifies nothing: no file, no index, no exclusion, no transaction storage, no tool installation.
 
 ### Rust
 
-All Rust conventions are optional. When a property is not declared, the native configuration of the project is left as it is.
+All Rust conventions are optional and belong to `team.json`. When a property is not declared, the native configuration of the project is left as it is.
 
 ```json
 {
   "rust": {
-    "edition": "2024",
-    "toolchain": "stable",
-    "rust_version": "1.85",
+    "version": "1.85.0",
     "workspaces": {
       ".": {
-        "members": ["products/*", "libraries/*"],
-        "resolver": "3"
+        "members": ["products/*", "libraries/*"]
       },
       "legacy": {
-        "edition": "2021",
+        "version": "1.80",
         "members": ["applications/*"]
       }
     },
     "projects": {
       "libraries/old-parser": {
         "edition": "2021"
+      },
+      "libraries/compat": {
+        "min_version": "1.70"
       }
     },
     "standalone": ["experiments/parser"]
@@ -468,28 +489,27 @@ All Rust conventions are optional. When a property is not declared, the native c
 }
 ```
 
-| Property       | Accepted values                          | Native configuration                                   |
-| -------------- | ---------------------------------------- | ------------------------------------------------------ |
-| `edition`      | `"2015"`, `"2018"`, `"2021"`, `"2024"`   | `edition` in Cargo manifests and Rustfmt configuration |
-| `toolchain`    | A Rustup toolchain name                  | `channel` in `rust-toolchain.toml` or `rust-toolchain` |
-| `rust_version` | `"major.minor"` or `"major.minor.patch"` | `rust-version` in Cargo manifests                      |
-| `resolver`     | `"1"`, `"2"`, `"3"`                      | `resolver` of a workspace or independent package       |
+| Property      | Accepted values                                                                   | Meaning                                                                                              |
+| ------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `version`     | A release (`"1.85"`, `"1.85.0"`) or a channel (`"stable"`, `"beta"`, `"nightly"`) | The toolchain (`channel` of `rust-toolchain.toml`) and, for a release, the minimum supported release |
+| `min_version` | A release (`"1.80"`, `"1.80.0"`)                                                  | Exception: the minimum supported release (`rust-version`)                                            |
+| `edition`     | `"2015"`, `"2018"`, `"2021"`, `"2024"`                                            | Exception: the edition                                                                               |
 
-These four properties can be declared for the language (`rust`), for a workspace (`rust.workspaces.<directory>`) and for a project (`rust.projects.<directory>`). `resolver` cannot be declared for a member project. Workspaces also accept `members`. Directories are relative to the repository root, `.` being the root itself; members are relative to their workspace and may be globs.
+These properties can be declared for the language (`rust`), for a workspace (`rust.workspaces.<directory>`) and for a project (`rust.projects.<directory>`), each resolved on its own from the most specific level. Workspaces also accept `members`. Directories are relative to the repository root, `.` being the root itself; members are relative to their workspace and may be globs. Reports state the level each value comes from, and whether it is deduced.
 
-Dependencies and other languages are not supported: declaring `dependencies` or `typescript` is an error.
+The former `toolchain`, `rust_version` and `resolver` properties are not accepted. Dependencies and other languages are not supported: declaring `dependencies` or `typescript` is an error.
 
-#### Priority
+#### Deductions
 
-Each property is resolved on its own. Authority comes first, then specificity:
+All compatibility rules live in one place and are applied the same way when planning, checking and displaying:
 
-1. Team configuration: project, then workspace, then language.
-2. Developer configuration: project, then workspace, then language.
-3. Native configuration.
+- A release `version` is also the minimum supported release, written as `rust-version`, unless `min_version` says otherwise. A channel moves: no `rust-version` is deduced from it, but `min_version` may still be declared. A minimum is never invented.
+- The edition, unless declared, is the newest one the minimum supports (2015: 1.0, 2018: 1.31, 2021: 1.56, 2024: 1.85). Without a minimum, no edition is deduced.
+- The resolver follows the edition (`"1"` up to 2018, `"2"` for 2021, `"3"` for 2024) and is written to a workspace root, virtual or not, or an independent package, only when the resolver Cargo would use differs. Rust 1.80 therefore never receives resolver 3.
+- Workspace inheritance (`key.workspace = true`) is used only when the minimum is 1.64 or newer, or unknown. With an older minimum, values are written literally, and a manifest that inherits anything else from its workspace is reported, since that Cargo could not read it.
+- `min_version` must not exceed a release `version`, and a declared edition must be supported by the minimum and by the toolchain.
 
-A team edition declared for the language therefore overrides a developer edition declared for one project. The team declares its own exceptions at project or workspace level. Reports state which configuration and level each value comes from.
-
-`members` and `standalone` follow the same authority order, each list being taken whole from the first configuration that declares it.
+Changing an edition does not migrate code: a deduced edition is applied like a declared one.
 
 #### Projects and workspaces
 
@@ -499,9 +519,11 @@ Native `members`, `exclude`, `package.workspace`, property inheritance and membe
 
 - Declared `members` replace the native list. A missing workspace manifest is created when its members are declared.
 - A `standalone` project is made independent: its literal `members` entry is removed, it is added to `exclude` when a glob or a path dependency would still include it, its `package.workspace` is removed, and it receives an empty `[workspace]` table when it lies under a workspace without being excluded. What it inherited from the workspace (package properties, dependencies, lints) is written into its manifest, relative paths being adjusted. This is refused when the workspace does not provide an inherited value, or when a relative path cannot be expressed.
-- A shared `edition` or `rust-version` is written to `[workspace.package]` and members use `key.workspace = true`, including members that already declare the same value. Exceptions are written in the member.
+- A shared `edition` or `rust-version` is written to `[workspace.package]` and members use `key.workspace = true` when their minimum allows it, including members that already declare the same value. Exceptions are written in the member.
+- `default-members` entries that no longer name a member after declared members change or a project becomes standalone are removed. An empty result or a pattern including non-members stops publication.
+- Paths are handled as native paths: on Unix a backslash is part of a name, names that are not UTF-8 are discovered, and only path text written into a manifest must be UTF-8. Member globs are matched against the directories on disk, not only against Git's inventory.
 
-Contradictory declarations, declared projects or members without a Cargo package, member globs matching a directory without a `Cargo.toml`, unreadable manifests, and incompatible versions are reported before anything is modified: an edition requiring a newer compiler than the `rust-version`, or an administered toolchain older than either. These checks use the values the package will have, whether administered, native, inherited or implicit. A value that cannot be interpreted while an administered one depends on it is an error.
+Contradictory declarations, declared projects or members without a Cargo package, member globs matching a directory without a `Cargo.toml`, unreadable manifests, and incompatible versions are reported before anything is modified: an edition or a resolver requiring a newer release than the `rust-version`, or a selected toolchain older than any of them. These checks use the values the package will have, whether administered, native, inherited or implicit. A value that cannot be interpreted while an administered one depends on it is an error.
 
 #### Toolchains and formatting
 
@@ -509,7 +531,7 @@ Existing toolchain files keep their components, targets and profile. A missing `
 
 The `edition` of an existing `rustfmt.toml` or `.rustfmt.toml` is corrected; the property is not added to files without it.
 
-Rustfmt runs from the package directory with its toolchain, and with the administered edition or else the package's own. A source file outside any package also receives the administered edition; without one, Rustfmt uses its own configuration.
+Rustfmt runs from the package directory with the selected toolchain, resolved explicitly, and with the governed edition or else the package's own. A source file outside any package also receives the administered edition; without one, Rustfmt uses its own configuration.
 
 An administered toolchain is never downloaded. If it, or its Rustfmt, is not installed, the files that need it are not formatted and the command fails. A missing Rustfmt without an administered toolchain is only reported.
 
@@ -519,7 +541,7 @@ An administered toolchain is never downloaded. If it, or its Rustfmt, is not ins
 - `Cargo.lock` files are not updated after workspace changes.
 - A project made standalone no longer receives the `[profile]`, `[patch]` and `[replace]` tables of its former workspace.
 - Per-target `edition` keys and Rustfmt `style_edition` are not administered.
-- A toolchain that is not installed cannot be checked against an edition.
+- A toolchain that is not installed is checked from its name only: a full release (`1.85.0`) is trusted, a partial release or a channel only bounds what can be verified.
 - Members outside the repository are not administered.
 
 ## Data
@@ -609,21 +631,14 @@ Integrity checks ensure that only the expected changes and generated artifacts a
 Standardizer rejects duplicate JSON properties in both team and developer
 configuration files, including properties inside nested objects.
 
-A team-administered Cargo property may inherit its value from a workspace
-when the shared property has sufficient configuration authority. A matching
-value alone does not establish team authority over its source.
+Rust conventions have a single authority, the team configuration: a value
+is resolved from the most specific level that declares it, then deduced
+values follow from it.
 
-The same principle applies to inherited Rust toolchains. Standardizer
-materializes the required toolchain at an appropriate scope when an existing
-matching toolchain does not have sufficient authority.
-
-Compatibility checks consider the effective Rust compiler, including native
-toolchain selection when no toolchain is explicitly configured in Standardizer.
-Installed compiler versions take precedence over numeric channel names.
-An unavailable compiler is not automatically downloaded.
-
-When a standalone project is already effectively excluded from a workspace,
-the applicable exclusion remains subject to configuration authority.
+Compatibility checks consider the effective Rust compiler, resolved
+explicitly for a selected toolchain and natively otherwise. Installed
+compiler versions take precedence over numeric toolchain names. An
+unavailable compiler is not automatically downloaded.
 
 ## Transaction integrity
 
@@ -642,12 +657,14 @@ numbered entry directories and recognized regular transaction files are
 eligible for removal. Unexpected files, directories and symbolic links
 interrupt cleanup before any entry is removed.
 
-Transaction destinations cannot target Git internals, transaction storage,
-prepared content or the internal Rustfmt projection directory.
+Transaction destinations cannot target transaction storage, whatever the
+case of its names; the Git host also refuses Git internals and local
+Standardizer data. Rustfmt reads its original configuration with the projected
+edition supplied on the command line. Projection stays in memory.
 
 When formatting projection fails, ordinary source corrections are not
-published. Native corrections explicitly marked as ineligible for staging
-are also withheld. This prevents a failed projection from turning its own
+published. Native corrections a formatter could not process are also
+withheld. This prevents a failed projection from turning its own
 corrections into apparent developer modifications on the next invocation.
 
 These checks do not make transactions atomic across multiple files.

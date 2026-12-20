@@ -10,7 +10,9 @@ fn unexpected_transaction_directory() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2018"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -115,7 +117,6 @@ fn unexpected_transaction_directory() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(&entry)?;
         fs::create_dir_all(&unexpected)?;
 
-        fs::write(transactions.join(".gitignore"), "*\\n")?;
         fs::write(transactions.join("persisting_transaction"), "")?;
         fs::write(entry.join("path"), "Cargo.toml")?;
         fs::write(unexpected.join("personal.txt"), "personal data")?;

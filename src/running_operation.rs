@@ -1,4 +1,4 @@
-use crate::tools::ToolOperation;
+use crate::tools::{ToolContext, ToolOperation};
 use standardizer_common::tools::Tool;
 use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -12,11 +12,11 @@ pub(crate) struct RunningOperation {
 }
 
 impl RunningOperation {
-    pub(crate) fn start(operation: ToolOperation, tool: Tool) -> Self {
+    pub(crate) fn start(operation: ToolOperation, tool: Tool, context: ToolContext) -> Self {
         let (sender, receiver) = mpsc::channel();
 
         thread::spawn(move || {
-            let _ = sender.send(operation.execute(tool));
+            let _ = sender.send(operation.execute(tool, &context));
         });
 
         Self {

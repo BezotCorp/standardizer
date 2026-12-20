@@ -11,7 +11,9 @@ fn corrupted_transaction_versioning() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2018"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -111,7 +113,6 @@ fn corrupted_transaction_versioning() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(&transactions)?;
         fs::create_dir_all(&entry)?;
         fs::write(transactions.join("entry_count"), "2")?;
-        fs::write(transactions.join(".gitignore"), "*\n")?;
         fs::write(entry.join("path"), "Cargo.toml")?;
         fs::write(entry.join("before.sha256"), digest(before))?;
         fs::write(entry.join("after.sha256"), digest(after))?;
@@ -136,7 +137,10 @@ fn corrupted_transaction_versioning() -> Result<(), Box<dyn Error>> {
         fs::write(second.join("before.sha256"), digest(before))?;
         fs::write(second.join("after.sha256"), digest(after))?;
         fs::write(second.join("patch"), &patch)?;
-        fs::write(second.join("versioning"), "native 100644 invalid-object")?;
+        fs::write(
+            second.join("versioning"),
+            "administered 100644 invalid-object",
+        )?;
 
         let index = git(&["ls-files", "--stage"])?;
 
@@ -146,10 +150,7 @@ fn corrupted_transaction_versioning() -> Result<(), Box<dyn Error>> {
         let stderr = String::from_utf8_lossy(&output.stderr);
 
         assert!(!output.status.success());
-        assert!(
-            stderr.contains("invalid versioning instructions"),
-            "{stderr}"
-        );
+        assert!(stderr.contains("invalid staging request"), "{stderr}");
         assert_eq!(fs::read_to_string(root.join("Cargo.toml"))?, before);
         assert!(transactions.join("transaction_persisted").is_file());
         assert!(entry.is_dir());

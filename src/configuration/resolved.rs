@@ -1,12 +1,14 @@
 use crate::configuration::{Authority, Scope};
 use std::fmt;
 
-/// A convention value together with the place it was declared.
+/// A convention value together with the place it was declared, and whether it
+/// is deduced from the declared value rather than written itself.
 #[derive(Clone, Debug)]
 pub(crate) struct Resolved<T> {
     value: T,
     authority: Authority,
     scope: Scope,
+    deduced: bool,
 }
 
 impl<T> Resolved<T> {
@@ -15,6 +17,27 @@ impl<T> Resolved<T> {
             value,
             authority,
             scope,
+            deduced: false,
+        }
+    }
+
+    /// A value deduced from this one, with the same origin.
+    pub(crate) fn deduce<U>(&self, value: U) -> Resolved<U> {
+        Resolved {
+            value,
+            authority: self.authority,
+            scope: self.scope.clone(),
+            deduced: true,
+        }
+    }
+
+    /// The same convention, expressed differently.
+    pub(crate) fn map<U>(&self, convert: impl FnOnce(&T) -> U) -> Resolved<U> {
+        Resolved {
+            value: convert(&self.value),
+            authority: self.authority,
+            scope: self.scope.clone(),
+            deduced: self.deduced,
         }
     }
 
@@ -41,6 +64,12 @@ impl<T> fmt::Display for Resolved<T> {
             formatter,
             "{} configuration, {}",
             self.authority, self.scope
-        )
+        )?;
+
+        if self.deduced {
+            formatter.write_str(", deduced")?;
+        }
+
+        Ok(())
     }
 }

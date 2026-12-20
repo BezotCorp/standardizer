@@ -1,10 +1,11 @@
 use crate::{
-    configuration::{RepositoryConfiguration, Resolved, RustProperties, Scope},
-    rust_projects::{CargoTopology, TomlProperty},
+    configuration::{RepositoryConfiguration, Scope},
+    rust_projects::{CargoTopology, RustContext, RustConvention, RustEdition, TomlProperty},
 };
 use std::path::Path;
 
-/// Conventions applying to the directories of a Cargo topology.
+/// The conventions applying to the directories of a Cargo topology, resolved
+/// in one place for planning, checking, formatting and displaying them.
 pub(crate) struct RustResolution<'a> {
     configuration: &'a RepositoryConfiguration,
     topology: &'a CargoTopology,
@@ -21,11 +22,9 @@ impl<'a> RustResolution<'a> {
         }
     }
 
-    pub(crate) fn property(
-        &self,
-        directory: &Path,
-        property: impl Fn(&RustProperties) -> Option<&String>,
-    ) -> Option<Resolved<String>> {
+    /// The conventions of the package or workspace in `directory`: its own,
+    /// then those of its workspace, then those of the language.
+    pub(crate) fn convention(&self, directory: &Path) -> RustConvention {
         let workspace = match self.topology.packages().get(directory) {
             Some(package) => package.owner(),
             None => self.topology.nearest_workspace(directory),
@@ -38,29 +37,21 @@ impl<'a> RustResolution<'a> {
 
         scopes.push(Scope::Language);
 
-        self.configuration.rust_property(&scopes, property)
+        RustConvention::resolve(self.configuration, &scopes)
     }
 
-    /// The value shared by a workspace, without project exceptions.
-    pub(crate) fn workspace_property(
-        &self,
-        workspace: &Path,
-        property: impl Fn(&RustProperties) -> Option<&String>,
-    ) -> Option<Resolved<String>> {
-        self.configuration.rust_property(
+    /// The conventions a workspace shares, without project exceptions.
+    pub(crate) fn workspace_convention(&self, workspace: &Path) -> RustConvention {
+        RustConvention::resolve(
+            self.configuration,
             &[Scope::Workspace(workspace.to_path_buf()), Scope::Language],
-            property,
         )
     }
 
-    /// The property for a directory that may lie inside a package, whose project
-    /// declarations then apply to it.
-    pub(crate) fn directory_property(
-        &self,
-        directory: &Path,
-        property: impl Fn(&RustProperties) -> Option<&String>,
-    ) -> Option<Resolved<String>> {
-        self.property(self.governing(directory), property)
+    /// The conventions of a directory that may lie inside a package, whose
+    /// project declarations then apply to it.
+    pub(crate) fn directory_convention(&self, directory: &Path) -> RustConvention {
+        self.convention(self.governing(directory))
     }
 
     /// The package containing `directory`, or else `directory` itself.
@@ -70,6 +61,28 @@ impl<'a> RustResolution<'a> {
             .find(|ancestor| self.topology.manifest(ancestor).is_some())
             .filter(|ancestor| self.topology.packages().contains_key(*ancestor))
             .unwrap_or(directory)
+    }
+
+    /// How a Rust tool runs for `directory`, relative to the repository at
+    /// `root`: with the selected toolchain, and the administered edition or
+    /// else the edition of its package. A directory outside any package only
+    /// receives an administered edition: otherwise Rustfmt keeps its own
+    /// configuration.
+    pub(crate) fn context(&self, root: &Path, directory: &Path) -> RustContext {
+        let governing = self.governing(directory);
+        let convention = self.convention(governing);
+        let edition = convention
+            .edition()
+            .map(|edition| *edition.value())
+            .or_else(|| self.native_edition(governing).and_then(RustEdition::parse));
+
+        RustContext::new(
+            root.join(directory),
+            convention
+                .toolchain()
+                .map(|toolchain| toolchain.value().clone()),
+            edition,
+        )
     }
 
     /// The edition Cargo gives to a package, `2015` when none is written.

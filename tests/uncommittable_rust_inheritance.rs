@@ -10,7 +10,16 @@ fn uncommittable_rust_inheritance() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2018",
+            "--crate",
+            "engine",
+            "2018",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -71,10 +80,6 @@ fn uncommittable_rust_inheritance() -> Result<(), Box<dyn Error>> {
             ),
         ] {
             let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
             fs::write(path, content)?;
         }

@@ -1,7 +1,7 @@
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
 #[test]
-fn team_language_over_developer_project() -> Result<(), Box<dyn Error>> {
+fn explicit_rust_toolchain() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
     for (key, _) in env::vars_os() {
@@ -62,39 +62,46 @@ fn team_language_over_developer_project() -> Result<(), Box<dyn Error>> {
 
             Ok(output.stdout)
         };
-
-        for (path, content) in [
-            (
-                "Cargo.toml",
-                "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2018\"\n\n[workspace]\n",
-            ),
-            ("src/lib.rs", "pub fn engine() {}\n"),
-        ] {
-            let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-
-            fs::write(path, content)?;
-        }
-
+        fs::write(root.join("example.rs"), "pub fn  engine() {}\n")?;
         git(&["add", "--all"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;
+
+        // A standalone compiler and formatter found first in PATH must not
+        // stand in for the toolchain the conventions select.
+        let impostors = root.join(".git/impostors");
+
+        fs::create_dir_all(&impostors)?;
+
+        for tool in ["rustc", "rustfmt"] {
+            let path = impostors.join(tool);
+
+            fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\n: > '{}'\nexit 1\n",
+                    root.join(format!(".git/{tool}-used")).display()
+                ),
+            )?;
+
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        }
+
+        let path = env::var_os("PATH").ok_or("Missing PATH")?;
+        let mut paths = vec![impostors.clone()];
+
+        paths.extend(env::split_paths(&path));
+
+        let path = env::join_paths(paths)?;
 
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"edition":"2024"}}"#,
-        )?;
-
-        fs::create_dir_all(root.join(".standardizer"))?;
-        fs::write(
-            root.join(".standardizer/dev.json"),
-            r#"{"rust":{"projects":{".":{"edition":"2021"}}}}"#,
+            r#"{"rust":{"version":"stable"}}"#,
         )?;
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
+            .env("PATH", &path)
             .arg("fix")
             .output()?;
 
@@ -103,8 +110,33 @@ fn team_language_over_developer_project() -> Result<(), Box<dyn Error>> {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        assert_eq!(
+            fs::read_to_string(root.join("example.rs"))?,
+            "pub fn engine() {}\n"
+        );
+        assert!(!root.join(".git/rustc-used").exists());
+        assert!(!root.join(".git/rustfmt-used").exists());
 
-        assert!(fs::read_to_string(root.join("Cargo.toml"))?.contains(r#"edition = "2024""#));
+        // The tool manager shows the Rustfmt that ran, not the impostor.
+        let status = command(env!("CARGO_BIN_EXE_standardizer"))
+            .env("PATH", &path)
+            .args(["tools", "status"])
+            .output()?;
+        let stdout = String::from_utf8_lossy(&status.stdout);
+
+        assert!(
+            status.status.success(),
+            "{}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        assert!(stdout.contains("(toolchain stable)"), "{stdout}");
+        assert!(stdout.contains("source: toolchain"), "{stdout}");
+        assert!(
+            !stdout.contains(&impostors.display().to_string()),
+            "{stdout}"
+        );
+        assert!(!root.join(".git/rustfmt-used").exists());
+
         Ok(())
     });
 

@@ -242,8 +242,7 @@ impl CargoTopology {
             .collect()
     }
 
-    /// Standalone declarations that are not overridden by a workspace whose
-    /// member declaration has more authority.
+    /// The declared standalone projects, none of them a declared member.
     fn standalone(
         &self,
         configuration: &RepositoryConfiguration,
@@ -263,30 +262,17 @@ impl CargoTopology {
                 return Err(format!("standalone project {name} has no Cargo package").into());
             }
 
-            let containing: Vec<_> = self
+            // Both declarations come from the team configuration.
+            if let Some(workspace) = self
                 .containing_workspaces(directory)
                 .into_iter()
-                .filter_map(|workspace| {
-                    Some((workspace, self.workspaces[workspace].declared_members()?))
-                })
-                .collect();
-
-            if let Some((workspace, _)) = containing
-                .iter()
-                .find(|(_, members)| members.authority() == declared.authority())
+                .find(|workspace| self.workspaces[*workspace].declared_members().is_some())
             {
                 return Err(format!(
                     "contradictory membership: {name} is standalone but is a declared member of workspace {} ({declared})",
                     RepositoryPath::display(workspace)
                 )
                 .into());
-            }
-
-            if containing
-                .iter()
-                .any(|(_, members)| members.authority() < declared.authority())
-            {
-                continue;
             }
 
             standalone.insert(directory.clone());
@@ -323,8 +309,7 @@ impl CargoTopology {
             .collect();
 
         for directory in standalone {
-            self.manifest_mut(directory)?
-                .administer(declared.authority());
+            self.manifest_mut(directory)?.administer();
 
             let name = RepositoryPath::display(directory);
             let mut detaching = false;
@@ -360,7 +345,7 @@ impl CargoTopology {
 
                 if !(literal || implicit || globbed) {
                     if workspace.excludes(directory) {
-                        self.manifest_mut(root)?.administer(declared.authority());
+                        self.manifest_mut(root)?.administer();
                     }
 
                     continue;
@@ -422,7 +407,7 @@ impl CargoTopology {
         directory: &Path,
         declared: &Resolved<Vec<PathBuf>>,
     ) -> Result<(), Box<dyn Error>> {
-        self.manifest_mut(root)?.administer(declared.authority());
+        self.manifest_mut(root)?.administer();
 
         let names =
             |member: &str| RepositoryPath::join(root, member).is_some_and(|path| path == directory);
@@ -475,7 +460,7 @@ impl CargoTopology {
             .ok_or("missing Cargo workspace")?;
 
         if workspace.excludes(directory) {
-            self.manifest_mut(root)?.administer(declared.authority());
+            self.manifest_mut(root)?.administer();
             return Ok(());
         }
 
@@ -490,9 +475,10 @@ impl CargoTopology {
             )
             .into());
         };
-        let relative = RepositoryPath::display(relative);
+        let relative = RepositoryPath::manifest_text(relative)
+            .map_err(|error| format!("cannot make {name} standalone: {error}"))?;
         let manifest = self.manifest_mut(root)?;
-        manifest.administer(declared.authority());
+        manifest.administer();
 
         let table = TomlProperty::table(manifest.document_mut()?, &["workspace"])?;
 

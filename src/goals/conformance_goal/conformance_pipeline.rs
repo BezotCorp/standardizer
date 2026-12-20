@@ -6,7 +6,7 @@ use crate::{
     rust_projects::RustPlan,
     tools::Biome,
     transactions::{Transaction, TransactionStore},
-    versioning_system::{GitRepository, GitTransactionHost, StagingInstruction},
+    versioning_system::{GitRepository, GitTransactionHost},
 };
 
 /// The conformance of one repository: checking it, fixing it, resuming a fix.
@@ -27,8 +27,9 @@ impl<'a> ConformancePipeline<'a> {
         let repository = GitRepository::discover()?;
         let pipeline = ConformancePipeline::new(&repository);
         let conforming = match intent {
-            ConformanceIntent::CheckConformance => pipeline.check()?,
-            ConformanceIntent::FixConformance => pipeline.fix()?,
+            ConformanceIntent::Check => pipeline.check()?,
+            ConformanceIntent::Fix => pipeline.fix()?,
+            ConformanceIntent::Resume => pipeline.resume()?,
         };
         if !conforming {
             return Err("conformance failed".into());
@@ -36,6 +37,8 @@ impl<'a> ConformancePipeline<'a> {
         Ok(())
     }
 
+    /// Reports what `fix` would change, modifying nothing: neither files, nor
+    /// the index, nor transaction data, nor tool installations.
     fn check(&self) -> Result<bool, Box<dyn Error>> {
         let configuration = RepositoryConfiguration::load(self.repository.root())?;
         let plan = RustPlan::new(self.repository, &configuration)?;
@@ -45,20 +48,43 @@ impl<'a> ConformancePipeline<'a> {
         Ok(native && formatted)
     }
 
+    /// Recovers what an interrupted run left, then corrects the repository.
     fn fix(&self) -> Result<bool, Box<dyn Error>> {
         eprintln!("standardizer: do not modify the repository while `fix` is running");
         let _lock = self.repository.fix_lock()?;
 
-        if !Recovery::new(self.repository).recover()? {
+        if !Recovery::new(self.repository).prepare()? {
             eprintln!("standardizer: evaluating recovered files again");
         }
 
         self.correct()
     }
 
+    /// Recovers what an interrupted run left, the same way as `fix`, and
+    /// projects again when the persisted recovery cannot settle the correction.
+    fn resume(&self) -> Result<bool, Box<dyn Error>> {
+        eprintln!("standardizer: do not modify the repository while `resume` is running");
+        let _lock = self.repository.fix_lock()?;
+
+        if Recovery::new(self.repository).prepare()? {
+            let store = StandardizerDirectory::transaction_store(self.repository.root());
+
+            if store.deletions_required()? {
+                let configuration = RepositoryConfiguration::load(self.repository.root())?;
+                self.finish_deletions(&store, &configuration)?;
+            }
+
+            return Ok(true);
+        }
+
+        eprintln!("standardizer: evaluating recovered files again");
+
+        self.correct()
+    }
+
     /// Runs a fresh correction while the caller holds the correction lock.
-    pub(crate) fn correct(&self) -> Result<bool, Box<dyn Error>> {
-        let store = TransactionStore::new(self.repository.root());
+    fn correct(&self) -> Result<bool, Box<dyn Error>> {
+        let store = StandardizerDirectory::transaction_store(self.repository.root());
         let mut attempt = 1;
 
         loop {
@@ -84,13 +110,11 @@ impl<'a> ConformancePipeline<'a> {
         let root = self.repository.root();
         let configuration = RepositoryConfiguration::load(root)?;
         let plan = RustPlan::new(self.repository, &configuration)?;
-
-        StandardizerDirectory::new(self.repository).ensure_excluded()?;
-
-        let transaction = Transaction::begin(root)?;
+        let transaction = Transaction::begin(store.clone())?;
         let projection = match self.project(&plan) {
             Ok(projection) => projection,
             Err(error) => {
+                store.require_reprojection()?;
                 transaction.discard()?;
 
                 return Err(error);
@@ -103,9 +127,13 @@ impl<'a> ConformancePipeline<'a> {
             biome,
         } = projection;
 
-        // The correction remains pending until file publication,
-        // versioning and automatic deletions have all completed.
-        store.require_reprojection()?;
+        // A failed projection leaves work that was not persisted. A complete
+        // projection needs only its persisted entries and eventual deletions.
+        if !passed {
+            store.require_reprojection()?;
+        }
+
+        store.require_deletions()?;
 
         let host = GitTransactionHost::new(self.repository, |root, files| {
             Biome::validate(root, files, biome.as_ref())
@@ -132,8 +160,7 @@ impl<'a> ConformancePipeline<'a> {
             return Ok(None);
         }
 
-        self.repository
-            .stage_deletions(configuration.automatic_deletions())?;
+        self.finish_deletions(store, &configuration)?;
 
         if passed {
             store.finish_reprojection()?;
@@ -142,38 +169,29 @@ impl<'a> ConformancePipeline<'a> {
         Ok(Some(passed))
     }
 
+    fn finish_deletions(
+        &self,
+        store: &TransactionStore,
+        configuration: &RepositoryConfiguration,
+    ) -> Result<(), Box<dyn Error>> {
+        self.repository.stage_deletions(
+            configuration
+                .automatic_deletions()
+                .map(|policy| *policy.value())
+                .unwrap_or_default(),
+        )?;
+
+        Ok(store.finish_deletions()?)
+    }
+
     /// Projects repository changes before publishing them.
     fn project(&self, plan: &RustPlan<'_>) -> Result<Projection, Box<dyn Error>> {
-        StandardizerDirectory::new(self.repository).untrack_local_files()?;
-
         let files = self.repository.candidates()?;
         let native = NativeConformance::new(self.repository, plan, &files);
         let mut changes = native.project()?;
 
         changes.extend(native.ignore_rules()?);
 
-        let (formatted, biome) =
-            Conformance::new(self.repository, plan, &files)?.project(&mut changes)?;
-
-        // A correction that cannot be staged is not published.
-        let mut publishable = Vec::with_capacity(changes.len());
-
-        for change in changes {
-            if StagingInstruction::decode(change.versioning())?.staging_allowed() {
-                publishable.push(change);
-            }
-        }
-
-        let natives = publishable.len();
-        let (formatted, passed) = formatted.into_parts();
-
-        publishable.extend(formatted);
-
-        Ok(Projection {
-            changes: publishable,
-            natives,
-            passed,
-            biome,
-        })
+        Conformance::new(self.repository, plan, &files)?.project(changes)
     }
 }

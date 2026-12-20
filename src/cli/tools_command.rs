@@ -1,4 +1,8 @@
-use crate::{cli::prompt, tools::ToolManager, tools_gui::ToolsGui};
+use crate::{
+    cli::prompt,
+    gui::StandardizerGui,
+    tools::{ToolContext, ToolManager, ToolOperation},
+};
 use standardizer_common::tools::Tool;
 use std::{
     env,
@@ -14,7 +18,7 @@ pub(crate) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), B
         None | Some("ui") => {
             require_no_more(arguments)?;
 
-            ToolsGui::run(env::current_dir().ok())
+            StandardizerGui::run(env::current_dir()?)
         }
 
         Some("status") => {
@@ -27,7 +31,8 @@ pub(crate) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), B
 
             require_no_more(arguments)?;
 
-            let path = ToolManager::install(tool)?;
+            let context = ToolContext::of(&env::current_dir()?);
+            let path = ToolManager::install(tool, &context)?;
 
             println!("{} installed at {}", tool.display_name(), path.display(),);
 
@@ -37,11 +42,13 @@ pub(crate) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), B
         Some("reinstall") => {
             let tool = parse_tool(&mut arguments)?;
 
-            if !confirm_removal(tool, true, arguments)? {
+            let context = ToolContext::of(&env::current_dir()?);
+
+            if !confirm(tool, ToolOperation::Reinstall, &context, arguments)? {
                 return Ok(());
             }
 
-            let path = ToolManager::reinstall(tool)?;
+            let path = ToolManager::reinstall(tool, &context)?;
 
             println!("{} reinstalled at {}", tool.display_name(), path.display(),);
 
@@ -51,11 +58,13 @@ pub(crate) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), B
         Some("uninstall") => {
             let tool = parse_tool(&mut arguments)?;
 
-            if !confirm_removal(tool, false, arguments)? {
+            let context = ToolContext::of(&env::current_dir()?);
+
+            if !confirm(tool, ToolOperation::Uninstall, &context, arguments)? {
                 return Ok(());
             }
 
-            if ToolManager::uninstall(tool)? {
+            if ToolManager::uninstall(tool, &context)? {
                 println!("{} managed installation removed", tool.display_name(),);
             } else {
                 println!(
@@ -88,6 +97,9 @@ Commands:
   install <TOOL>     Install a tool
   reinstall <TOOL> [--yes]  Reinstall a tool
   uninstall <TOOL> [--yes]  Remove a tool
+
+Every command acts on the tools of the current directory: Rustfmt is the one
+of the Rust toolchain the conventions of the repository select there.
   help               Print this help
 
 Tools:
@@ -100,14 +112,17 @@ Options:
 }
 
 fn show_status() -> Result<(), Box<dyn Error>> {
-    let root = env::current_dir().ok();
+    let context = ToolContext::of(&env::current_dir()?);
+
+    println!("context: {}", context.description());
+    println!();
 
     for (index, tool) in ToolManager::MANAGED_TOOLS.iter().copied().enumerate() {
         if index > 0 {
             println!();
         }
 
-        let status = ToolManager::status(tool, root.as_deref())?;
+        let status = ToolManager::status(tool, &context)?;
 
         println!(
             "{} ({})",
@@ -146,9 +161,10 @@ fn show_status() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn confirm_removal(
+fn confirm(
     tool: Tool,
-    reinstall: bool,
+    operation: ToolOperation,
+    context: &ToolContext,
     mut arguments: impl Iterator<Item = OsString>,
 ) -> Result<bool, Box<dyn Error>> {
     let confirmed = match arguments.next() {
@@ -159,21 +175,11 @@ fn confirm_removal(
 
     require_no_more(arguments)?;
 
-    let warning = match (tool, reinstall) {
-        (Tool::Biome, true) => {
-            "La copie de Biome gérée par Standardizer sera remplacée. En cas d’échec, cette installation pourrait devenir indisponible."
-        }
-        (Tool::Biome, false) => {
-            "La copie de Biome gérée par Standardizer sera supprimée. Les installations externes ne seront pas modifiées."
-        }
-        (Tool::Rustfmt, true) => {
-            "Rustfmt sera désinstallé avant d’être réinstallé. En cas d’échec, Rustfmt pourrait rester indisponible pour tous les projets et applications utilisant la chaîne Rust active."
-        }
-        (Tool::Rustfmt, false) => {
-            "Cette désinstallation affectera tous les projets et applications utilisant la chaîne Rust active. Cette opération ne concerne pas uniquement Standardizer."
-        }
+    let Some(warning) = operation.warning(tool) else {
+        return Ok(true);
     };
 
+    eprintln!("context: {}", context.description());
     eprintln!("ATTENTION : {warning}");
 
     if confirmed {

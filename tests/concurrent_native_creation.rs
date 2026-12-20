@@ -12,7 +12,9 @@ fn concurrent_native_creation() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2018"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -76,7 +78,7 @@ fn concurrent_native_creation() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"toolchain":"stable"}}"#,
+            r#"{"rust":{"version":"stable"}}"#,
         )?;
 
         let path = env::var_os("PATH").ok_or("Missing PATH")?;

@@ -1,15 +1,15 @@
-use crate::versioning_system::GitRepository;
+use crate::{transactions::TransactionStore, versioning_system::GitRepository};
 use std::{
     error::Error,
     ffi::OsStr,
     fs::{self, OpenOptions},
     io::{ErrorKind, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// The `.standardizer` directory of a repository. It only shares `team.json`:
-/// everything else it holds is local. It also owns the layout of the directory,
-/// which the other components refer to rather than repeat.
+/// everything else it holds is local, whatever it is. It also owns the layout
+/// of the directory, which the other components refer to rather than repeat.
 pub(crate) struct StandardizerDirectory<'a> {
     repository: &'a GitRepository,
 }
@@ -18,22 +18,13 @@ impl<'a> StandardizerDirectory<'a> {
     const PATH: &str = ".standardizer";
     pub(crate) const TEAM_PATH: &str = ".standardizer/team.json";
     pub(crate) const DEVELOPER_PATH: &str = ".standardizer/dev.json";
-    pub(crate) const TRANSACTIONS_PATH: &str = ".standardizer/transactions";
-    pub(crate) const PREPARED_PATH: &str = ".standardizer/prepared";
-    pub(crate) const PROJECTION_PATH: &str = ".standardizer/rustfmt-projection";
+    const TRANSACTIONS_PATH: &str = ".standardizer/transactions";
+    const PREPARED_PATH: &str = ".standardizer/prepared";
 
-    /// What a running correction creates, and removes once it is over.
-    const TRANSIENT_PATHS: [&str; 3] = [
-        Self::TRANSACTIONS_PATH,
-        Self::PREPARED_PATH,
-        Self::PROJECTION_PATH,
-    ];
-
-    /// Already written to the local exclusions before the other rules existed.
-    const LOCAL_RULES: [&str; 1] = ["/.standardizer/dev.json"];
-
-    /// The first rule cancels a former exclusion of the whole directory, which
-    /// would prevent sharing the team configuration.
+    /// The single definition of the exclusion rules, written both to the local
+    /// exclusions and to the root `.gitignore`. The first rule cancels a former
+    /// exclusion of the whole directory, which would prevent sharing the team
+    /// configuration.
     const RULES: [&str; 3] = [
         "!/.standardizer/",
         "/.standardizer/*",
@@ -44,24 +35,21 @@ impl<'a> StandardizerDirectory<'a> {
         Self { repository }
     }
 
-    /// Whether `path`, relative to the repository root, lies inside the storage
-    /// of a running correction, whatever the case of its names.
-    pub(crate) fn is_transient(path: &Path) -> bool {
-        Self::TRANSIENT_PATHS.iter().any(|transient| {
-            let mut components = path.components();
+    /// The storage of the transaction of the working tree at `root`.
+    pub(crate) fn transaction_store(root: &Path) -> TransactionStore {
+        TransactionStore::new(
+            root,
+            Path::new(Self::TRANSACTIONS_PATH),
+            Path::new(Self::PREPARED_PATH),
+        )
+    }
 
-            Path::new(transient).components().all(|expected| {
-                components.next().is_some_and(|actual| {
-                    actual
-                        .as_os_str()
-                        .eq_ignore_ascii_case(expected.as_os_str())
-                })
-            })
-        })
+    pub(crate) fn is_local(path: &Path) -> bool {
+        path.starts_with(Self::PATH) && path != Path::new(Self::TEAM_PATH)
     }
 
     /// Whether the repository has a Standardizer configuration or local file, a
-    /// transaction in progress not being one.
+    /// transaction in progress being transient.
     pub(crate) fn in_use(&self) -> Result<bool, Box<dyn Error>> {
         let entries = match fs::read_dir(self.repository.root().join(Self::PATH)) {
             Ok(entries) => entries,
@@ -70,7 +58,7 @@ impl<'a> StandardizerDirectory<'a> {
         };
 
         for entry in entries {
-            if !Self::is_transaction_storage(&entry?.file_name()) {
+            if !Self::is_transient(&entry?.file_name()) {
                 return Ok(true);
             }
         }
@@ -78,7 +66,7 @@ impl<'a> StandardizerDirectory<'a> {
         Ok(false)
     }
 
-    fn is_transaction_storage(name: &OsStr) -> bool {
+    fn is_transient(name: &OsStr) -> bool {
         [Self::TRANSACTIONS_PATH, Self::PREPARED_PATH]
             .iter()
             .any(|path| Path::new(path).file_name() == Some(name))
@@ -87,19 +75,13 @@ impl<'a> StandardizerDirectory<'a> {
     /// `content` completed with the rules, or `None` when it already has them.
     /// Existing lines and line endings are kept.
     pub(crate) fn with_rules(content: &[u8]) -> Option<Vec<u8>> {
-        Self::with_lines(content, &Self::RULES)
-    }
-
-    /// Appends the managed rules unless they already form the final
-    /// effective rule block.
-    fn with_lines(content: &[u8], lines: &[&str]) -> Option<Vec<u8>> {
         let mut effective = content
             .split(|byte| *byte == b'\n')
             .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
             .filter(|line| !line.is_empty() && !line.starts_with(b"#"))
             .rev();
 
-        if lines
+        if Self::RULES
             .iter()
             .rev()
             .all(|rule| effective.next() == Some(rule.as_bytes()))
@@ -118,7 +100,7 @@ impl<'a> StandardizerDirectory<'a> {
             completed.extend_from_slice(ending);
         }
 
-        for rule in lines {
+        for rule in Self::RULES {
             completed.extend_from_slice(rule.as_bytes());
             completed.extend_from_slice(ending);
         }
@@ -126,21 +108,31 @@ impl<'a> StandardizerDirectory<'a> {
         Some(completed)
     }
 
-    /// Removes mistakenly tracked local files without deleting their content.
-    pub(crate) fn untrack_local_files(&self) -> Result<(), Box<dyn Error>> {
-        for path in self.repository.tracked_paths(Path::new(Self::PATH))? {
-            if path == Path::new(Self::TEAM_PATH) {
-                continue;
-            }
+    /// Brings the repository in line with the versioning policy of the
+    /// directory, before anything else reads it: local exclusions first, then
+    /// every tracked local path leaves the index, without its content leaving
+    /// the disk. If exclusions cannot be installed, stop before untracking.
+    /// The project configuration and transaction contents are not read here.
+    pub(crate) fn protect(&self) -> Result<(), Box<dyn Error>> {
+        self.ensure_excluded()?;
 
-            self.repository.untrack(&path)?;
-        }
+        let local: Vec<PathBuf> = self
+            .repository
+            .tracked_below(Path::new(Self::PATH))?
+            .into_iter()
+            .filter(|path| Self::is_local(path))
+            .collect();
 
-        Ok(())
+        self.repository.untrack(&local)
     }
 
-    /// Installs local exclusions before creating transaction storage.
-    pub(crate) fn ensure_excluded(&self) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn verify_recovery(&self) -> Result<(), Box<dyn Error>> {
+        self.repository
+            .require_local(&[Self::TRANSACTIONS_PATH, Self::PREPARED_PATH])
+    }
+
+    /// Installs the rules in the local exclusions of the repository.
+    fn ensure_excluded(&self) -> Result<(), Box<dyn Error>> {
         let path = self.repository.exclude_path()?;
 
         let content = match fs::symlink_metadata(&path) {
@@ -152,10 +144,7 @@ impl<'a> StandardizerDirectory<'a> {
             Err(error) => return Err(error.into()),
         };
 
-        let mut rules = Self::LOCAL_RULES.to_vec();
-        rules.extend(Self::RULES);
-
-        let Some(completed) = Self::with_lines(&content, &rules) else {
+        let Some(completed) = Self::with_rules(&content) else {
             return Ok(());
         };
 
@@ -173,6 +162,7 @@ impl<'a> StandardizerDirectory<'a> {
             return Err("Git exclusions changed during preparation; retry standardizer".into());
         }
 
+        // Appending keeps every existing rule as it is.
         let mut file = OpenOptions::new().create(true).append(true).open(path)?;
 
         file.write_all(&completed[content.len()..])?;

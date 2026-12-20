@@ -10,7 +10,7 @@ fn standalone_rust_source() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation.args(["tracked", "--no-cargo"]).output()?;
 
     assert!(
         preparation.status.success(),
@@ -63,7 +63,6 @@ fn standalone_rust_source() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        git(&["rm", "--quiet", "--force", "Cargo.toml"])?;
         fs::create_dir_all(root.join("scripts"))?;
         fs::write(root.join("scripts/tool.rs"), "async fn  run() {}\n")?;
 

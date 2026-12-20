@@ -12,7 +12,19 @@ fn replaced_rust_directory() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2021",
+            "--crate",
+            "crates/engine",
+            "2021",
+            "--crate",
+            "crates/parser",
+            "2021",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -71,18 +83,12 @@ fn replaced_rust_directory() -> Result<(), Box<dyn Error>> {
                 "crates/engine/Cargo.toml",
                 "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
             ),
-            ("crates/engine/src/lib.rs", ""),
             (
                 "crates/parser/Cargo.toml",
                 "[package]\nname = \"parser\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
             ),
-            ("crates/parser/src/lib.rs", ""),
         ] {
             let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
             fs::write(path, content)?;
         }

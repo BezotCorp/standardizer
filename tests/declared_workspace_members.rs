@@ -10,7 +10,19 @@ fn declared_workspace_members() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2024",
+            "--crate",
+            "products/engine",
+            "2024",
+            "--crate",
+            "libraries/parser",
+            "2024",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -72,18 +84,12 @@ fn declared_workspace_members() -> Result<(), Box<dyn Error>> {
                 "products/engine/Cargo.toml",
                 "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
             ),
-            ("products/engine/src/lib.rs", ""),
             (
                 "libraries/parser/Cargo.toml",
                 "[package]\nname = \"parser\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
             ),
-            ("libraries/parser/src/lib.rs", ""),
         ] {
             let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
             fs::write(path, content)?;
         }
@@ -94,7 +100,7 @@ fn declared_workspace_members() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"resolver":"3","workspaces":{".":{"members":["products/*","libraries/*"]}}}}"#,
+            r#"{"rust":{"workspaces":{".":{"edition":"2024","members":["products/*","libraries/*"]}}}}"#,
         )?;
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
@@ -119,10 +125,12 @@ fn declared_workspace_members() -> Result<(), Box<dyn Error>> {
         assert!(fs::read_to_string(root.join("Cargo.toml"))?.contains("lto = true # keep"));
         assert_eq!(
             fs::read_to_string(root.join("products/engine/Cargo.toml"))?,
-            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"
+            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition.workspace = true\n"
         );
 
         let metadata = command("cargo")
+            .env("RUSTUP_TOOLCHAIN", "stable")
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .args(["metadata", "--no-deps", "--offline", "--format-version=1"])
             .args(["--manifest-path", "Cargo.toml"])
             .output()?;

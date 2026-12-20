@@ -10,7 +10,9 @@ fn independent_rust_properties() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2018"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -63,21 +65,10 @@ fn independent_rust_properties() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        for (path, content) in [
-            (
-                "Cargo.toml",
-                "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2018\"\n\n[workspace]\n",
-            ),
-            ("src/lib.rs", "pub fn engine() {}\n"),
-        ] {
-            let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-
-            fs::write(path, content)?;
-        }
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2018\"\n\n[workspace]\n",
+        )?;
 
         git(&["add", "--all"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;
@@ -85,13 +76,7 @@ fn independent_rust_properties() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"edition":"2021","projects":{".":{}}}}"#,
-        )?;
-
-        fs::create_dir_all(root.join(".standardizer"))?;
-        fs::write(
-            root.join(".standardizer/dev.json"),
-            r#"{"rust":{"projects":{".":{"rust_version":"1.80"}}}}"#,
+            r#"{"rust":{"edition":"2021","projects":{".":{"min_version":"1.80"}}}}"#,
         )?;
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
@@ -106,9 +91,7 @@ fn independent_rust_properties() -> Result<(), Box<dyn Error>> {
 
         assert!(fs::read_to_string(root.join("Cargo.toml"))?.contains(r#"edition = "2021""#));
         assert!(fs::read_to_string(root.join("Cargo.toml"))?.contains(r#"rust-version = "1.80""#));
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("developer configuration, project .")
-        );
+        assert!(String::from_utf8_lossy(&output.stderr).contains("team configuration, project ."));
         Ok(())
     });
 

@@ -1,5 +1,4 @@
 use crate::{
-    configuration::{Authority, RustProperties},
     native_correction::NativeCorrection,
     project_files::RepositoryPath,
     rust_projects::{CargoTopology, RustResolution, ToolchainFile},
@@ -20,15 +19,20 @@ impl ToolchainPlanner {
         administered: &mut BTreeSet<PathBuf>,
     ) -> Result<Vec<NativeCorrection>, Box<dyn Error>> {
         let mut corrections = Vec::new();
+        // The channel Rustup selects in each directory holding a toolchain
+        // file, and whether a convention governs that file.
         let mut channels: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
-        let mut authorities: BTreeMap<PathBuf, Authority> = BTreeMap::new();
+        let mut governed: BTreeSet<PathBuf> = BTreeSet::new();
 
         for (path, content) in files {
             let directory = path.parent().unwrap_or(Path::new(""));
             let legacy = path.ends_with(ToolchainFile::LEGACY_NAME);
             let context =
                 |error| format!("cannot parse {}: {error}", RepositoryPath::display(path));
-            let desired = resolution.directory_property(directory, RustProperties::toolchain);
+            let desired = resolution
+                .directory_convention(directory)
+                .toolchain()
+                .cloned();
 
             let current = match ToolchainFile::channel(content, legacy) {
                 Ok(current) => current,
@@ -41,18 +45,13 @@ impl ToolchainPlanner {
                 }
             };
 
-            if desired
-                .as_ref()
-                .is_some_and(|desired| desired.authority().is_team())
-            {
+            if desired.is_some() {
                 administered.insert(path.clone());
             }
 
             // Rustup reads the legacy file first, which sorts first here too.
-            if !channels.contains_key(directory)
-                && let Some(desired) = &desired
-            {
-                authorities.insert(directory.to_path_buf(), desired.authority());
+            if !channels.contains_key(directory) && desired.is_some() {
+                governed.insert(directory.to_path_buf());
             }
 
             channels.entry(directory.to_path_buf()).or_insert_with(|| {
@@ -86,7 +85,8 @@ impl ToolchainPlanner {
             .collect();
 
         for (_, directory) in targets {
-            let Some(desired) = resolution.property(directory, RustProperties::toolchain) else {
+            let convention = resolution.convention(directory);
+            let Some(desired) = convention.toolchain() else {
                 continue;
             };
 
@@ -94,12 +94,9 @@ impl ToolchainPlanner {
                 .ancestors()
                 .find_map(|ancestor| channels.get(ancestor).map(|channel| (ancestor, channel)));
 
+            // A conforming file is kept only when a convention governs it.
             if effective.is_some_and(|(anchor, channel)| {
-                channel.as_ref() == Some(desired.value())
-                    && (!desired.authority().is_team()
-                        || authorities
-                            .get(anchor)
-                            .is_some_and(|authority| *authority <= desired.authority()))
+                channel.as_ref() == Some(desired.value()) && governed.contains(anchor)
             }) {
                 continue;
             }
@@ -108,17 +105,14 @@ impl ToolchainPlanner {
             let declared = desired.scope().directory().to_path_buf();
             let shared = !channels.contains_key(&declared)
                 && resolution
-                    .property(&declared, RustProperties::toolchain)
-                    .is_some_and(|value| {
-                        value.value() == desired.value() && value.authority() == desired.authority()
-                    });
+                    .convention(&declared)
+                    .toolchain()
+                    .is_some_and(|value| value.value() == desired.value());
             let anchor = if shared { declared } else { directory.clone() };
 
             let path = anchor.join(ToolchainFile::PREFERRED_NAME);
 
-            if desired.authority().is_team() {
-                administered.insert(path.clone());
-            }
+            administered.insert(path.clone());
 
             corrections.push(NativeCorrection::new(
                 path,
@@ -129,7 +123,7 @@ impl ToolchainPlanner {
                     desired.value()
                 )],
             ));
-            authorities.insert(anchor.clone(), desired.authority());
+            governed.insert(anchor.clone());
             channels.insert(anchor, Some(desired.value().clone()));
         }
 

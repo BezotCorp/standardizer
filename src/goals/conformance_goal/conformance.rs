@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    goals::{Formatting, NativeVerdicts},
+    goals::Projection,
     project_files::ProjectFile,
     routing,
     rust_projects::RustPlan,
@@ -63,11 +63,11 @@ impl<'a> Conformance<'a> {
         })
     }
 
-    /// Runs the formatters in their read-only mode.
+    /// Runs the formatters in their read-only mode. Nothing is installed.
     pub(crate) fn check(&self) -> Result<bool, Box<dyn Error>> {
         let root = self.repository.root();
         let biome = if self.batches.contains_key(&Tool::Biome) {
-            Biome::require(root)?
+            Biome::require(root, false)?
         } else {
             None
         };
@@ -100,30 +100,32 @@ impl<'a> Conformance<'a> {
         Ok(passed)
     }
 
-    /// Composes all applicable projections before publishing any file. The
-    /// `native` corrections are formatted as well, and their staging is settled
-    /// according to the outcome.
+    /// Composes all applicable projections in memory before any file is
+    /// published. The `native` corrections are formatted as well: one a
+    /// formatter cannot process is not published, one Biome processed is
+    /// validated once published.
     pub(crate) fn project(
         &self,
-        native: &mut [PlannedChange],
-    ) -> Result<(Formatting, Option<Biome>), Box<dyn Error>> {
+        mut native: Vec<PlannedChange>,
+    ) -> Result<Projection, Box<dyn Error>> {
         let root = self.repository.root();
-        let tools = self.routed_tools(native)?;
+        let tools = self.routed_tools(&native)?;
 
         let biome = if tools.values().any(|tools| tools.contains(&Tool::Biome)) {
-            Biome::require(root)?
+            Biome::require(root, true)?
         } else {
             None
         };
 
-        let mut rustfmt = Rustfmt::projecting(root, self.plan, native)?;
+        let mut rustfmt = Rustfmt::projecting(root, self.plan);
         let native_numbers = native
             .iter()
             .enumerate()
             .map(|(number, change)| (change.path().to_path_buf(), number))
             .collect::<BTreeMap<_, _>>();
 
-        let mut verdicts = NativeVerdicts::default();
+        let mut validated = BTreeSet::new();
+        let mut failed = BTreeSet::new();
         let mut formatted_files = Vec::new();
         let mut passed = true;
 
@@ -163,11 +165,11 @@ impl<'a> Conformance<'a> {
 
                 if let Some(number) = native_number {
                     if tool == Tool::Biome {
-                        verdicts.require_validation(number);
+                        validated.insert(number);
                     }
 
                     if !valid {
-                        verdicts.fail(number);
+                        failed.insert(number);
                     }
                 }
 
@@ -196,31 +198,45 @@ impl<'a> Conformance<'a> {
             }
         }
 
-        verdicts.settle(native, passed)?;
+        let mut changes = Vec::with_capacity(native.len() + formatted_files.len());
 
-        // Publishing a correction that cannot be staged would turn it
-        // into an apparent developer modification on the next invocation.
-        // Leave ordinary sources untouched until projection succeeds.
-        let changes = if passed {
-            formatted_files
-                .into_iter()
-                .map(|(path, before, after)| {
-                    let request =
-                        StagingRequest::Formatted(self.candidates[path.as_path()].clone());
+        for (number, mut change) in native.into_iter().enumerate() {
+            if failed.contains(&number) {
+                continue;
+            }
 
-                    PlannedChange::new(
-                        path,
-                        Some(before),
-                        Some(after),
-                        StagingInstruction::new(request).encode(),
-                    )
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+            if validated.contains(&number) {
+                let instruction = StagingInstruction::decode(change.versioning())?;
 
-        Ok((Formatting::new(changes, passed), biome))
+                change.replace_versioning(instruction.with_validation().encode());
+            }
+
+            changes.push(change);
+        }
+
+        let natives = changes.len();
+
+        // Publishing a formatted source while another file fails would turn
+        // it into an apparent developer modification on the next invocation.
+        if passed {
+            changes.extend(formatted_files.into_iter().map(|(path, before, after)| {
+                let request = StagingRequest::Formatted(self.candidates[path.as_path()].clone());
+
+                PlannedChange::new(
+                    path,
+                    Some(before),
+                    Some(after),
+                    StagingInstruction::new(request).encode(),
+                )
+            }));
+        }
+
+        Ok(Projection {
+            changes,
+            natives,
+            passed,
+            biome,
+        })
     }
 
     /// The tools applying to each file the formatters may process: the tracked

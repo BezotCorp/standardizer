@@ -10,7 +10,9 @@ fn interrupted_transaction_cleanup() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2018"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -85,6 +87,11 @@ fn interrupted_transaction_cleanup() -> Result<(), Box<dyn Error>> {
 
         drop(exclude);
 
+        // Cleanup of an already versioned transaction must not load a new
+        // project configuration or run a repository-wide projection.
+        fs::create_dir_all(root.join(".standardizer"))?;
+        fs::write(root.join(".standardizer/team.json"), "{ invalid")?;
+
         let transactions = root.join(".standardizer/transactions");
 
         for markers in [
@@ -98,7 +105,6 @@ fn interrupted_transaction_cleanup() -> Result<(), Box<dyn Error>> {
             fs::create_dir_all(&transactions)?;
             fs::create_dir_all(prepared.join("000000"))?;
             fs::create_dir_all(prepared.join("000001"))?;
-            fs::write(transactions.join(".gitignore"), "*\n")?;
             fs::write(transactions.join("entry_count"), "2")?;
             fs::write(prepared.join("000001/patch"), "")?;
 

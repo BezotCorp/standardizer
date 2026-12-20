@@ -1,5 +1,5 @@
 use crate::{
-    configuration::{RepositoryConfiguration, RustProperties},
+    configuration::RepositoryConfiguration,
     native_correction::NativeCorrection,
     rust_projects::{
         CargoManifest, CargoTopology, EffectiveConventions, ManifestPlanner, RustContext,
@@ -30,12 +30,30 @@ impl<'a> RustPlan<'a> {
     ) -> Result<Self, Box<dyn Error>> {
         let (manifests, toolchain_files, rustfmt_files) =
             RustLayout::discover(repository, configuration)?.into_parts();
+        let membership = manifests
+            .iter()
+            .map(|(path, manifest)| {
+                (
+                    path.clone(),
+                    (manifest.workspace_members(), manifest.workspace_exclude()),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
         let mut topology = CargoTopology::build(repository, configuration, manifests)?;
         let mut corrections = Vec::new();
         let mut administered = BTreeSet::new();
 
         if configuration.declares_rust() {
-            ManifestPlanner::plan(configuration, &mut topology)?;
+            ManifestPlanner::plan(repository.root(), configuration, &mut topology)?;
+
+            for (path, before) in membership {
+                if let Some(manifest) = topology.manifest(&path)
+                    && manifest.has_workspace()
+                    && (manifest.workspace_members(), manifest.workspace_exclude()) != before
+                {
+                    ManifestPlanner::default_members(&mut topology, &path)?;
+                }
+            }
             EffectiveConventions::validate(repository.root(), configuration, &topology)?;
 
             for (directory, manifest) in topology.manifests() {
@@ -80,25 +98,7 @@ impl<'a> RustPlan<'a> {
 
     /// The context of a Rust source file, given relative to the repository root.
     pub(crate) fn context(&self, root: &Path, file: &Path) -> RustContext {
-        let resolution = RustResolution::new(self.configuration, &self.topology);
-        let parent = file.parent().unwrap_or(Path::new(""));
-        let directory = resolution.governing(parent);
-        let package = self.topology.packages().contains_key(directory);
-        let toolchain = resolution
-            .property(directory, RustProperties::toolchain)
-            .map(|toolchain| toolchain.value().clone());
-        // A file outside any package only receives an administered edition:
-        // otherwise Rustfmt keeps its own configuration.
-        let edition = resolution
-            .property(directory, RustProperties::edition)
-            .map(|edition| edition.value().clone())
-            .or_else(|| {
-                package
-                    .then(|| resolution.native_edition(directory))
-                    .flatten()
-                    .map(str::to_owned)
-            });
-
-        RustContext::new(root.join(parent), toolchain, edition)
+        RustResolution::new(self.configuration, &self.topology)
+            .context(root, file.parent().unwrap_or(Path::new("")))
     }
 }

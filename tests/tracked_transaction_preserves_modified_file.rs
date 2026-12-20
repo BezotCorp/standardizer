@@ -98,6 +98,32 @@ fn tracked_transaction_preserves_modified_file() -> Result<(), Box<dyn Error>> {
             "Recovery deleted local data"
         );
 
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains("local storage overlaps HEAD"), "{stderr}");
+
+        let again = command(env!("CARGO_BIN_EXE_standardizer"))
+            .arg("fix")
+            .output()?;
+
+        assert!(!again.status.success());
+        assert!(String::from_utf8_lossy(&again.stderr).contains("local storage overlaps HEAD"));
+        assert_eq!(
+            fs::read_to_string(transactions.join("persisting_transaction"))?,
+            "personal data"
+        );
+
+        // Untracking is mandatory and leaves contents on disk; Git still
+        // holds the versioned copy in its history.
+        let tracked = git(&["ls-files", "--", ".standardizer"])?;
+
+        assert!(tracked.is_empty(), "{}", String::from_utf8_lossy(&tracked));
+        assert!(
+            fs::read_to_string(root.join(".git/info/exclude"))?
+                .contains("/.standardizer/*\n!/.standardizer/team.json\n")
+        );
+
         Ok(())
     });
 

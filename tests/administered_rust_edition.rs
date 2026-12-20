@@ -10,7 +10,9 @@ fn administered_rust_edition() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2021"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -75,10 +77,6 @@ fn administered_rust_edition() -> Result<(), Box<dyn Error>> {
             ("src/lib.rs", "use values::{a10, a9};\n"),
         ] {
             let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
             fs::write(path, content)?;
         }

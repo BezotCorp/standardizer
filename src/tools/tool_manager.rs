@@ -1,17 +1,15 @@
-use crate::{
-    rust_projects::RustContext,
-    tools::{
-        BiomeInstallation, ManagedToolState, ResolvedTool, RustfmtInstallation, ToolSource,
-        ToolStatus,
-    },
+use crate::tools::{
+    BiomeInstallation, ExecutableSearch, ManagedToolState, ResolvedTool, RustfmtInstallation,
+    ToolContext, ToolSource, ToolStatus,
 };
 use standardizer_common::tools::Tool;
 use std::{
-    env,
     error::Error,
     path::{Path, PathBuf},
 };
 
+/// The single resolution of the formatting tools, for one context: what is
+/// displayed, checked, run, installed or removed is the same executable.
 pub(crate) struct ToolManager;
 
 impl ToolManager {
@@ -23,30 +21,22 @@ impl ToolManager {
             .find(|tool| tool.name() == name)
     }
 
+    /// The executable of `tool` that runs in `context`, if a compatible one
+    /// is available. Nothing is installed.
     pub(crate) fn resolve(
         tool: Tool,
-        project_root: Option<&Path>,
+        context: &ToolContext,
     ) -> Result<Option<ResolvedTool>, Box<dyn Error>> {
-        for candidate in Self::candidates(tool, project_root)? {
-            let version = match Self::version(tool, &candidate.0) {
-                Ok(Some(version)) => version,
-                Ok(None) | Err(_) => continue,
+        for (path, source) in Self::candidates(tool, context)? {
+            let version = match tool {
+                Tool::Biome => BiomeInstallation::version(&path),
+                Tool::Rustfmt => RustfmtInstallation::version(&path, context.rust()),
+            };
+            let Ok(Some(version)) = version else {
+                continue;
             };
 
-            if Self::compatible_version(tool, &version)? {
-                return Ok(Some(ResolvedTool::new(candidate.0, candidate.1, version)));
-            }
-        }
-
-        Ok(None)
-    }
-
-    /// Resolves Rustfmt as it would run for one project and its toolchain.
-    pub(crate) fn resolve_rustfmt(
-        context: &RustContext,
-    ) -> Result<Option<ResolvedTool>, Box<dyn Error>> {
-        for (path, source) in Self::rustfmt_candidates() {
-            if let Ok(Some(version)) = RustfmtInstallation::version_in(&path, context) {
+            if tool != Tool::Biome || version >= BiomeInstallation::minimum_version()? {
                 return Ok(Some(ResolvedTool::new(path, source, version)));
             }
         }
@@ -54,20 +44,17 @@ impl ToolManager {
         Ok(None)
     }
 
-    pub(crate) fn status(
-        tool: Tool,
-        project_root: Option<&Path>,
-    ) -> Result<ToolStatus, Box<dyn Error>> {
-        let active = Self::resolve(tool, project_root)?;
+    pub(crate) fn status(tool: Tool, context: &ToolContext) -> Result<ToolStatus, Box<dyn Error>> {
+        let active = Self::resolve(tool, context)?;
 
         let managed_path = match tool {
-            Tool::Biome => Self::managed_path(tool)?,
-            Tool::Rustfmt => Self::managed_path(tool).unwrap_or_default(),
+            Tool::Biome => BiomeInstallation::managed_path()?,
+            Tool::Rustfmt => RustfmtInstallation::managed_path(context.rust()).unwrap_or_default(),
         };
 
         let managed_state = if !managed_path.is_file() {
             ManagedToolState::NotInstalled
-        } else if Self::managed_ready(tool, &managed_path)? {
+        } else if Self::managed_ready(tool, &managed_path, context)? {
             ManagedToolState::Ready
         } else {
             ManagedToolState::Invalid
@@ -76,89 +63,69 @@ impl ToolManager {
         Ok(ToolStatus::new(tool, active, managed_path, managed_state))
     }
 
-    pub(crate) fn install(tool: Tool) -> Result<PathBuf, Box<dyn Error>> {
+    pub(crate) fn install(tool: Tool, context: &ToolContext) -> Result<PathBuf, Box<dyn Error>> {
         match tool {
             Tool::Biome => BiomeInstallation::install(false),
-            Tool::Rustfmt => RustfmtInstallation::install(),
+            Tool::Rustfmt => RustfmtInstallation::install(context.checked_rust()?),
         }
     }
 
-    pub(crate) fn reinstall(tool: Tool) -> Result<PathBuf, Box<dyn Error>> {
+    pub(crate) fn reinstall(tool: Tool, context: &ToolContext) -> Result<PathBuf, Box<dyn Error>> {
         match tool {
             Tool::Biome => BiomeInstallation::install(true),
-            Tool::Rustfmt => RustfmtInstallation::reinstall(),
+            Tool::Rustfmt => RustfmtInstallation::reinstall(context.checked_rust()?),
         }
     }
 
-    pub(crate) fn uninstall(tool: Tool) -> Result<bool, Box<dyn Error>> {
+    pub(crate) fn uninstall(tool: Tool, context: &ToolContext) -> Result<bool, Box<dyn Error>> {
         match tool {
             Tool::Biome => BiomeInstallation::uninstall(),
-            Tool::Rustfmt => RustfmtInstallation::uninstall(),
+            Tool::Rustfmt => RustfmtInstallation::uninstall(context.checked_rust()?),
         }
     }
 
-    fn managed_ready(tool: Tool, path: &Path) -> Result<bool, Box<dyn Error>> {
+    fn managed_ready(
+        tool: Tool,
+        path: &Path,
+        context: &ToolContext,
+    ) -> Result<bool, Box<dyn Error>> {
         match tool {
             Tool::Biome => BiomeInstallation::is_expected_version(path),
-            Tool::Rustfmt => Ok(RustfmtInstallation::version(path)?.is_some()),
+            Tool::Rustfmt => Ok(RustfmtInstallation::version(path, context.rust())?.is_some()),
         }
     }
 
-    pub(crate) fn managed_path(tool: Tool) -> Result<PathBuf, Box<dyn Error>> {
-        match tool {
-            Tool::Biome => BiomeInstallation::managed_path(),
-            Tool::Rustfmt => RustfmtInstallation::managed_path(),
-        }
-    }
-
-    fn version(tool: Tool, path: &Path) -> Result<Option<semver::Version>, Box<dyn Error>> {
-        match tool {
-            Tool::Biome => BiomeInstallation::version(path),
-            Tool::Rustfmt => RustfmtInstallation::version(path),
-        }
-    }
-
-    fn compatible_version(tool: Tool, version: &semver::Version) -> Result<bool, Box<dyn Error>> {
-        match tool {
-            Tool::Biome => {
-                let minimum = BiomeInstallation::minimum_version()?;
-
-                Ok(version >= &minimum)
-            }
-            Tool::Rustfmt => Ok(true),
-        }
-    }
-
+    /// The executables to try, in order: for Rustfmt, the one of the selected
+    /// toolchain or else those of `PATH`; for Biome, the one of the project,
+    /// the one Standardizer manages, then those of `PATH`.
     fn candidates(
         tool: Tool,
-        project_root: Option<&Path>,
+        context: &ToolContext,
     ) -> Result<Vec<(PathBuf, ToolSource)>, Box<dyn Error>> {
-        match tool {
-            Tool::Biome => Self::biome_candidates(project_root),
-            Tool::Rustfmt => Ok(Self::rustfmt_candidates()),
+        if tool == Tool::Rustfmt {
+            let source = if context.checked_rust()?.toolchain().is_some() {
+                ToolSource::Toolchain
+            } else {
+                ToolSource::Path
+            };
+
+            return Ok(context
+                .rust()
+                .executables("rustfmt")?
+                .into_iter()
+                .map(|path| (path, source))
+                .collect());
         }
-    }
 
-    fn rustfmt_candidates() -> Vec<(PathBuf, ToolSource)> {
-        let names = if cfg!(target_os = "windows") {
-            &["rustfmt.exe"][..]
+        let names: &[&str] = if cfg!(windows) {
+            &["biome.exe", "biome.cmd", "biome"]
         } else {
-            &["rustfmt"][..]
+            &["biome"]
         };
-
-        Self::find_on_path(names)
-            .into_iter()
-            .map(|path| (path, ToolSource::Path))
-            .collect()
-    }
-
-    fn biome_candidates(
-        project_root: Option<&Path>,
-    ) -> Result<Vec<(PathBuf, ToolSource)>, Box<dyn Error>> {
         let mut candidates = Vec::new();
 
-        if let Some(root) = project_root {
-            for name in Self::biome_names() {
+        if let Some(root) = context.repository() {
+            for name in names {
                 let local = root.join("node_modules").join(".bin").join(name);
 
                 if local.is_file() {
@@ -174,39 +141,11 @@ impl ToolManager {
         }
 
         candidates.extend(
-            Self::find_on_path(Self::biome_names())
+            ExecutableSearch::on_path(names)
                 .into_iter()
                 .map(|path| (path, ToolSource::Path)),
         );
 
         Ok(candidates)
-    }
-
-    fn find_on_path(names: &[&str]) -> Vec<PathBuf> {
-        let mut candidates = Vec::new();
-
-        let Some(path) = env::var_os("PATH") else {
-            return candidates;
-        };
-
-        for directory in env::split_paths(&path) {
-            for name in names {
-                let candidate = directory.join(name);
-
-                if candidate.is_file() && !candidates.contains(&candidate) {
-                    candidates.push(candidate);
-                }
-            }
-        }
-
-        candidates
-    }
-
-    fn biome_names() -> &'static [&'static str] {
-        if cfg!(target_os = "windows") {
-            &["biome.exe", "biome.cmd", "biome"]
-        } else {
-            &["biome"]
-        }
     }
 }

@@ -53,7 +53,7 @@ fn duplicate_developer_configuration_properties() -> Result<(), Box<dyn Error>> 
 
         fs::write(
             root.join(".standardizer/dev.json"),
-            r#"{"rust":{"edition":"2021","edition":"2024"}}"#,
+            r#"{"versioning":{"automatic_deletions":"never","automatic_deletions":"always"}}"#,
         )?;
 
         let index_before = command("git")
@@ -109,7 +109,7 @@ fn duplicate_developer_configuration_properties() -> Result<(), Box<dyn Error>> 
 
         assert_eq!(
             fs::read_to_string(root.join(".standardizer/dev.json"))?,
-            r#"{"rust":{"edition":"2021","edition":"2024"}}"#
+            r#"{"versioning":{"automatic_deletions":"never","automatic_deletions":"always"}}"#
         );
 
         for (path, content) in files {
@@ -132,14 +132,27 @@ fn duplicate_developer_configuration_properties() -> Result<(), Box<dyn Error>> 
             .output()?;
 
         assert!(status_after.status.success());
-        assert_eq!(status_after.stdout, status_before.stdout);
+        let expected_status = status_before
+            .stdout
+            .split_inclusive(|byte| *byte == b'\n')
+            .filter(|line| *line != b"?? .standardizer/dev.json\n")
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+
+        assert_eq!(status_after.stdout, expected_status);
 
         let head_after = command("git").args(["rev-parse", "HEAD"]).output()?;
 
         assert!(head_after.status.success());
         assert_eq!(head_after.stdout, head_before.stdout);
 
-        assert_eq!(fs::read(&exclusions)?, exclusions_before);
+        let exclusions_after = fs::read(&exclusions)?;
+        assert!(exclusions_after.starts_with(&exclusions_before));
+        assert!(
+            exclusions_after
+                .ends_with(b"!/.standardizer/\n/.standardizer/*\n!/.standardizer/team.json\n")
+        );
 
         Ok(())
     });

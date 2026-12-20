@@ -1,5 +1,5 @@
 use crate::configuration::{
-    Authority, DeletionPolicy, Resolved, RustProperties, Scope, StandardizerDirectory,
+    Authority, DeletionPolicy, Resolved, RustProperties, Scope,
     configuration_source::ConfigurationSource, settings::Settings,
 };
 use std::{
@@ -8,26 +8,31 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The configuration sources of a repository, and the single engine resolving
+/// a property from them.
 pub(crate) struct RepositoryConfiguration {
     sources: Vec<ConfigurationSource>,
 }
 
 impl RepositoryConfiguration {
     pub(crate) fn load(root: &Path) -> Result<Self, Box<dyn Error>> {
-        let sources = [
-            (Authority::Team, StandardizerDirectory::TEAM_PATH),
-            (Authority::Developer, StandardizerDirectory::DEVELOPER_PATH),
-        ]
-        .into_iter()
-        .map(|(authority, path)| {
-            Ok(ConfigurationSource::new(
-                authority,
-                Settings::load(&root.join(path))?,
-            ))
-        })
-        .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+        Authority::ALL
+            .into_iter()
+            .map(|authority| Ok((authority, Settings::load(root, authority)?)))
+            .collect::<Result<Vec<_>, Box<dyn Error>>>()
+            .map(Self::new)
+    }
 
-        Ok(Self { sources })
+    /// The configuration made of these sources, whatever their order.
+    pub(crate) fn new(sources: Vec<(Authority, Settings)>) -> Self {
+        let mut sources: Vec<ConfigurationSource> = sources
+            .into_iter()
+            .map(|(authority, settings)| ConfigurationSource::new(authority, settings))
+            .collect();
+
+        sources.sort_by_key(ConfigurationSource::authority);
+
+        Self { sources }
     }
 
     /// Authority comes first: every scope of a source is consulted, from the
@@ -45,12 +50,11 @@ impl RepositoryConfiguration {
         })
     }
 
-    pub(crate) fn automatic_deletions(&self) -> DeletionPolicy {
+    /// The declared policy, `None` when the default applies.
+    pub(crate) fn automatic_deletions(&self) -> Option<Resolved<DeletionPolicy>> {
         self.resolve(&[Scope::Language], |settings, _| {
             settings.versioning().automatic_deletions()
         })
-        .map(|resolved| *resolved.value())
-        .unwrap_or_default()
     }
 
     pub(crate) fn declares_rust(&self) -> bool {
@@ -59,11 +63,11 @@ impl RepositoryConfiguration {
             .any(|source| source.settings().rust().declared())
     }
 
-    pub(crate) fn rust_property(
+    pub(crate) fn rust_property<T: Clone>(
         &self,
         scopes: &[Scope],
-        property: impl Fn(&RustProperties) -> Option<&String>,
-    ) -> Option<Resolved<String>> {
+        property: impl Fn(&RustProperties) -> Option<&T>,
+    ) -> Option<Resolved<T>> {
         self.resolve(scopes, |settings, scope| {
             settings
                 .rust()

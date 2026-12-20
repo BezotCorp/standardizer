@@ -10,7 +10,19 @@ fn project_rust_toolchain() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2021",
+            "--crate",
+            "engine",
+            "2024",
+            "--crate",
+            "parser",
+            "2021",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -79,20 +91,19 @@ fn project_rust_toolchain() -> Result<(), Box<dyn Error>> {
         ] {
             let path = root.join(path);
 
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-
             fs::write(path, content)?;
         }
 
         git(&["add", "--all"])?;
+        git(&["rm", "--cached", "--", "parser/src/lib.rs"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;
+        assert!(root.join("parser/src/lib.rs").is_file());
+        assert!(git(&["ls-files", "--", "parser/src/lib.rs"])?.is_empty());
 
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"toolchain":"stable","projects":{"parser":{"toolchain":"1.80.0"}}}}"#,
+            r#"{"rust":{"version":"stable","projects":{"parser":{"version":"1.80.0"}}}}"#,
         )?;
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
@@ -114,6 +125,17 @@ fn project_rust_toolchain() -> Result<(), Box<dyn Error>> {
             "[toolchain]\nchannel = \"1.80.0\"\n"
         );
         assert!(!root.join("engine/rust-toolchain.toml").exists());
+
+        // A release is also the minimum supported release, and the edition
+        // follows it; a channel moves, so nothing is deduced from it.
+        assert_eq!(
+            fs::read_to_string(root.join("parser/Cargo.toml"))?,
+            "[package]\nname = \"parser\"\nversion = \"0.1.0\"\nedition = \"2021\"\nrust-version = \"1.80.0\"\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("engine/Cargo.toml"))?,
+            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"
+        );
         Ok(())
     });
 

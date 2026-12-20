@@ -12,7 +12,17 @@ fn non_unicode_workspace() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--crate",
+            ".",
+            "2024",
+            "--crate",
+            "workspace-native/engine",
+            "2021",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -71,7 +81,7 @@ fn non_unicode_workspace() -> Result<(), Box<dyn Error>> {
 
         let member = workspace.join("engine");
 
-        fs::create_dir_all(member.join("src"))?;
+        fs::rename(root.join("workspace-native"), &workspace)?;
 
         fs::write(
             workspace.join("Cargo.toml"),
@@ -82,8 +92,6 @@ fn non_unicode_workspace() -> Result<(), Box<dyn Error>> {
             member.join("Cargo.toml"),
             "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
         )?;
-
-        fs::write(member.join("src/lib.rs"), "")?;
 
         git(&["add", "--all"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;

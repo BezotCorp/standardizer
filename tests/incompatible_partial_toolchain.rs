@@ -10,7 +10,9 @@ fn incompatible_partial_toolchain() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2021"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -76,7 +78,7 @@ fn incompatible_partial_toolchain() -> Result<(), Box<dyn Error>> {
 
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"edition":"2024","toolchain":"1.80"}}"#,
+            r#"{"rust":{"edition":"2024","version":"1.80"}}"#,
         )?;
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
@@ -88,7 +90,10 @@ fn incompatible_partial_toolchain() -> Result<(), Box<dyn Error>> {
 
         assert!(!output.status.success(), "{stderr}");
 
-        assert!(stderr.contains("does not support edition 2024"), "{stderr}");
+        assert!(
+            stderr.contains("edition 2024 (team configuration, language) requires Rust 1.85"),
+            "{stderr}"
+        );
 
         assert_eq!(fs::read_to_string(&manifest)?, original);
 

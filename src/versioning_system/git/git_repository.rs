@@ -1,4 +1,5 @@
 use std::{
+    env,
     error::Error,
     ffi::{OsStr, OsString},
     fs::{self, OpenOptions, TryLockError},
@@ -25,7 +26,14 @@ pub(crate) struct GitRepository {
 
 impl GitRepository {
     pub(crate) fn discover() -> Result<Self, Box<dyn Error>> {
+        Self::discover_from(&env::current_dir()?)
+    }
+
+    /// The repository whose working tree holds `directory`, even when it is
+    /// one of its subdirectories.
+    pub(crate) fn discover_from(directory: &Path) -> Result<Self, Box<dyn Error>> {
         let output = Command::new("git")
+            .current_dir(directory)
             .args(["rev-parse", "--show-toplevel"])
             .output()?;
 
@@ -61,15 +69,10 @@ impl GitRepository {
         ]))
     }
 
+    /// The single Standardizer lock of the working tree, held by every
+    /// operation that modifies it. Waits for the operation holding it.
     pub(crate) fn fix_lock(&self) -> Result<fs::File, Box<dyn Error>> {
-        let directory = Self::path_output(self.git().args(["rev-parse", "--absolute-git-dir"]))?;
-
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(directory.join("standardizer-fix.lock"))?;
+        let file = self.lock_file()?;
 
         match file.try_lock() {
             Ok(()) => {}
@@ -88,6 +91,28 @@ impl GitRepository {
         }
 
         Ok(file)
+    }
+
+    /// The Standardizer lock, `None` while another operation holds it.
+    pub(crate) fn try_fix_lock(&self) -> Result<Option<fs::File>, Box<dyn Error>> {
+        let file = self.lock_file()?;
+
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    fn lock_file(&self) -> Result<fs::File, Box<dyn Error>> {
+        let directory = Self::path_output(self.git().args(["rev-parse", "--absolute-git-dir"]))?;
+
+        Ok(OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join("standardizer-fix.lock"))?)
     }
 
     fn update_index(
@@ -564,10 +589,6 @@ impl GitRepository {
         entry: &TransactionEntry,
         request: StagingRequest,
     ) -> Result<bool, Box<dyn Error>> {
-        if request.is_never() {
-            return Ok(false);
-        }
-
         let administered = request.is_administered();
 
         if !self.published(entry)? {
@@ -577,10 +598,7 @@ impl GitRepository {
         }
 
         let staged = match request {
-            StagingRequest::Never => true,
-            StagingRequest::Native(index) | StagingRequest::Formatted(index) => {
-                self.stage_unchanged(entry, index)?
-            }
+            StagingRequest::Formatted(index) => self.stage_unchanged(entry, index)?,
             StagingRequest::Administered(observed) => self.stage_administered(entry, observed)?,
         };
 
@@ -650,64 +668,113 @@ impl GitRepository {
         eprintln!("standardizer: skipping changed file {}", path.display());
     }
 
+    pub(crate) fn require_local(&self, paths: &[&str]) -> Result<(), Box<dyn Error>> {
+        let mut present = false;
+
+        for path in paths {
+            match self.root.join(path).symlink_metadata() {
+                Ok(_) => present = true,
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+
+        if !present {
+            return Ok(());
+        }
+
+        let head = self
+            .git()
+            .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+            .output()?;
+
+        if head.status.code() == Some(1) {
+            return Ok(());
+        }
+
+        if !head.status.success() {
+            return Err("cannot verify HEAD".into());
+        }
+
+        let listing = Self::output(
+            self.git()
+                .args(["ls-tree", "-rz", "--name-only", "HEAD", "--"])
+                .args(paths),
+        )?;
+
+        for record in Self::records(&listing) {
+            let path = PathBuf::from(Self::os_string(record.to_vec())?);
+
+            match self.root.join(&path).symlink_metadata() {
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+                Ok(_) => {
+                    return Err(format!("local storage overlaps HEAD at {}", path.display()).into());
+                }
+            }
+        }
+
+        Ok(())
+    }
+
     fn remove_from_index(&self, paths: &[PathBuf]) -> Command {
         let mut command = self.git();
 
         command
-            .args(["rm", "--cached", "--force", "--"])
+            .args(["rm", "--cached", "--force", "--quiet", "--"])
             .args(paths);
 
         command
     }
 
-    /// Removes tracked local files without deleting their working-tree content.
-    /// Every retry revalidates the exact index entries initially selected.
-    pub(crate) fn untrack(&self, path: &Path) -> Result<(), Box<dyn Error>> {
-        for file in self.index_files_of(path)? {
-            if let Some(observed) = file.git_index_entry() {
-                self.untrack_observed(file.path(), observed)?;
+    /// The paths the index holds below `path`, whatever their stage, so that
+    /// an unresolved conflict does not hide one.
+    pub(crate) fn tracked_below(&self, path: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+        let listing = Self::output(self.git().args(["ls-files", "-z", "--"]).arg(path))?;
+        let mut paths = Vec::new();
+
+        for record in Self::records(&listing) {
+            let path = PathBuf::from(Self::os_string(record.to_vec())?);
+
+            if paths.last() != Some(&path) {
+                paths.push(path);
+            }
+        }
+
+        Ok(paths)
+    }
+
+    /// Removes `paths` from the index with Git's own command, leaving their
+    /// content on disk. Whatever they hold, each attempt removes those the
+    /// index still has, after waiting for a temporary index lock.
+    pub(crate) fn untrack(&self, paths: &[PathBuf]) -> Result<(), Box<dyn Error>> {
+        /// Keeps each command line short.
+        const CHUNK: usize = 128;
+
+        for chunk in paths.chunks(CHUNK) {
+            let mut removed = Vec::new();
+
+            Self::update_index(|| {
+                let tracked = Self::output(self.git().args(["ls-files", "-z", "--"]).args(chunk))?;
+                let tracked: Vec<PathBuf> = Self::records(&tracked)
+                    .map(|record| Self::os_string(record.to_vec()).map(PathBuf::from))
+                    .collect::<Result<_, _>>()?;
+
+                removed = chunk
+                    .iter()
+                    .filter(|path| tracked.contains(path))
+                    .cloned()
+                    .collect();
+
+                Ok((!removed.is_empty()).then(|| self.remove_from_index(&removed)))
+            })?;
+
+            for path in removed {
+                eprintln!("standardizer: removed {} from Git tracking", path.display());
             }
         }
 
         Ok(())
-    }
-
-    /// Removes only the index entry that the caller observed.
-    pub(crate) fn untrack_observed(
-        &self,
-        path: &Path,
-        observed: &GitIndexEntry,
-    ) -> Result<(), Box<dyn Error>> {
-        let removed = Self::update_index(|| {
-            let current = self.index_entry(path)?;
-
-            let Some(current) = current else {
-                return Ok(None);
-            };
-
-            if &current != observed {
-                return Err(
-                    format!("index entry changed before untracking {}", path.display()).into(),
-                );
-            }
-
-            Ok(Some(self.remove_from_index(&[path.to_path_buf()])))
-        })?;
-
-        if removed {
-            eprintln!("standardizer: removed {} from Git tracking", path.display());
-        }
-
-        Ok(())
-    }
-
-    /// Returns tracked paths below the requested repository-relative path.
-    pub(crate) fn tracked_paths(&self, path: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
-        Ok(self
-            .index_files_of(path)?
-            .into_iter()
-            .map(|file| file.path().to_path_buf())
-            .collect())
     }
 
     fn add(&self, path: &Path) -> Command {
@@ -746,7 +813,8 @@ impl GitRepository {
     pub(crate) fn index_entry(&self, path: &Path) -> Result<Option<GitIndexEntry>, Box<dyn Error>> {
         Ok(self
             .index_files_of(path)?
-            .first()
+            .iter()
+            .find(|file| file.path() == path)
             .and_then(ProjectFile::git_index_entry)
             .cloned())
     }
@@ -767,10 +835,5 @@ impl GitRepository {
         )?;
 
         Ok(listed.is_empty())
-    }
-
-    /// Whether Git tracks anything below `path`.
-    pub(crate) fn tracks(&self, path: &Path) -> Result<bool, Box<dyn Error>> {
-        Ok(!self.index_files_of(path)?.is_empty())
     }
 }

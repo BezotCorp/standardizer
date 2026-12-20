@@ -10,7 +10,9 @@ fn invalid_rust_versions() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2021"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -92,7 +94,7 @@ fn invalid_rust_versions() -> Result<(), Box<dyn Error>> {
             "+1.75",
             "1.75 ",
         ] {
-            let configuration = format!(r#"{{"rust":{{"rust_version":"{version}"}}}}"#);
+            let configuration = format!(r#"{{"rust":{{"min_version":"{version}"}}}}"#);
 
             fs::write(root.join(".standardizer/team.json"), configuration)?;
 

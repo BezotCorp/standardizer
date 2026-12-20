@@ -7,31 +7,17 @@ use crate::versioning_system::{GitFileMode, GitIndexEntry, GitObjectId};
 /// decided.
 #[derive(Eq, PartialEq)]
 pub(crate) enum StagingRequest {
-    Never,
     /// Governed by the team: staged as a whole, personal modifications
     /// included, tracked or not. Holds the index entry observed beforehand,
     /// which must not change under our feet.
     Administered(Option<GitIndexEntry>),
-    /// A native file that matched this index entry before its correction.
-    Native(GitIndexEntry),
     /// A formatted source that matched this index entry before.
     Formatted(GitIndexEntry),
 }
 
 impl StagingRequest {
     const ADMINISTERED: &str = "administered";
-    const NATIVE: &str = "native";
     const FORMATTED: &str = "formatted";
-
-    /// For a native file the developer configuration corrects: staged only if
-    /// it matched `index` beforehand.
-    pub(crate) fn native(index: Option<&GitIndexEntry>) -> Self {
-        index.map_or(Self::Never, |entry| Self::Native(entry.clone()))
-    }
-
-    pub(crate) fn is_never(&self) -> bool {
-        matches!(self, Self::Never)
-    }
 
     pub(crate) fn is_administered(&self) -> bool {
         matches!(self, Self::Administered(_))
@@ -45,8 +31,8 @@ impl StagingRequest {
     /// authorized, when the request depends on one.
     pub(crate) fn required_entry(&self) -> Option<&GitIndexEntry> {
         match self {
-            Self::Native(entry) | Self::Formatted(entry) => Some(entry),
-            Self::Never | Self::Administered(_) => None,
+            Self::Formatted(entry) => Some(entry),
+            Self::Administered(_) => None,
         }
     }
 
@@ -60,10 +46,8 @@ impl StagingRequest {
         };
 
         match self {
-            Self::Never => String::new(),
             Self::Administered(None) => Self::ADMINISTERED.to_owned(),
             Self::Administered(Some(entry)) => observed(Self::ADMINISTERED, entry),
-            Self::Native(entry) => observed(Self::NATIVE, entry),
             Self::Formatted(entry) => observed(Self::FORMATTED, entry),
         }
     }
@@ -85,14 +69,10 @@ impl StagingRequest {
         };
 
         let request = match fields.as_slice() {
-            [""] => Some(Self::Never),
             [Self::ADMINISTERED] => Some(Self::Administered(None)),
             [Self::ADMINISTERED, mode, object] => {
                 entry(mode, object).map(|entry| Self::Administered(Some(entry)))
             }
-            [Self::NATIVE, mode, object] => entry(mode, object)
-                .filter(|entry| entry.mode().is_regular())
-                .map(Self::Native),
             [Self::FORMATTED, mode, object] => entry(mode, object)
                 .filter(|entry| entry.mode().is_regular())
                 .map(Self::Formatted),

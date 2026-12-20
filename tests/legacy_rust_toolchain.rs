@@ -10,7 +10,9 @@ fn legacy_rust_toolchain() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2018"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -68,14 +70,9 @@ fn legacy_rust_toolchain() -> Result<(), Box<dyn Error>> {
                 "Cargo.toml",
                 "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2018\"\n\n[workspace]\n",
             ),
-            ("src/lib.rs", "pub fn engine() {}\n"),
             ("rust-toolchain", "1.80.0\n"),
         ] {
             let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
             fs::write(path, content)?;
         }
@@ -86,7 +83,7 @@ fn legacy_rust_toolchain() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"toolchain":"stable"}}"#,
+            r#"{"rust":{"version":"stable"}}"#,
         )?;
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))

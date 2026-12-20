@@ -1,19 +1,20 @@
 use crate::{
     running_operation::RunningOperation,
-    tools::{BiomeInstallation, ToolManager, ToolOperation, ToolStatus},
+    tools::{BiomeInstallation, ToolContext, ToolManager, ToolOperation, ToolStatus},
 };
 use arboard::Clipboard;
 use eframe::egui;
 use standardizer_common::tools::Tool;
-use std::{error::Error, path::PathBuf, time::Duration};
+use std::{error::Error, time::Duration};
 
 const CLIPBOARD_UNAVAILABLE: &str = "standardizer: clipboard unavailable";
 
-/// The graphical tool manager.
-pub(crate) struct ToolsGui {
-    project_root: Option<PathBuf>,
+/// The tools of the displayed context: what is shown is what `check` and `fix`
+/// run there, and what an operation installs or removes.
+pub(crate) struct ToolsPanel {
+    context: ToolContext,
     tool: Tool,
-    status: ToolStatus,
+    status: Option<ToolStatus>,
     message: String,
     clipboard: Option<Clipboard>,
     /// The operation waiting for the confirmation of the person.
@@ -21,65 +22,69 @@ pub(crate) struct ToolsGui {
     running_operation: Option<RunningOperation>,
 }
 
-impl ToolsGui {
-    pub(crate) fn run(project_root: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
+impl ToolsPanel {
+    pub(crate) fn new(context: ToolContext) -> Self {
         let tool = Tool::Biome;
-        let mut gui = Self {
-            status: ToolManager::status(tool, project_root.as_deref())?,
-            project_root,
+        let (status, message) = match ToolManager::status(tool, &context) {
+            Ok(status) => (Some(status), String::new()),
+            Err(error) => (None, error.to_string()),
+        };
+
+        Self {
+            context,
             tool,
-            message: String::new(),
+            status,
+            message,
             clipboard: Clipboard::new().ok(),
             pending_removal: None,
             running_operation: None,
-        };
-        let options = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_title("Standardizer")
-                .with_inner_size([760.0, 440.0])
-                .with_min_inner_size([620.0, 360.0]),
-            ..Default::default()
-        };
-
-        eframe::run_ui_native("standardizer", options, move |ui, _frame| gui.update(ui))?;
-
-        Ok(())
+        }
     }
 
-    fn update(&mut self, ui: &mut egui::Ui) {
+    /// Whether an operation is running or awaiting confirmation, during which
+    /// the context must not change.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.running_operation.is_some() || self.pending_removal.is_some()
+    }
+
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui) {
         self.collect_outcome();
 
         if self.running_operation.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.add_space(8.0);
-            ui.heading("Standardizer");
-            ui.label("Gestionnaire d’outils");
+        ui.label(format!("Contexte : {}", self.context.description()));
+        self.show_selector(ui);
 
-            self.show_selector(ui);
+        ui.add_space(18.0);
 
-            ui.add_space(18.0);
+        if self.status.is_some() {
             egui::Frame::group(ui.style()).show(ui, |ui| self.show_tool(ui));
+        }
 
-            self.show_message(ui);
+        self.show_message(ui);
 
-            ui.add_space(18.0);
-            ui.separator();
-            ui.add_space(8.0);
+        ui.add_space(18.0);
+        ui.separator();
+        ui.add_space(8.0);
 
-            match self.tool {
-                Tool::Biome => {
-                    ui.label("Seule l’installation gérée par Standardizer est concernée.");
-                }
-                Tool::Rustfmt => {
-                    ui.label("Rustfmt est géré par Rustup.");
-                }
+        match self.tool {
+            Tool::Biome => {
+                ui.label("Seule l’installation gérée par Standardizer est concernée.");
             }
+            Tool::Rustfmt => {
+                ui.label("Rustfmt est géré par Rustup, pour la chaîne Rust de ce contexte.");
+            }
+        }
 
-            self.show_confirmation(ui);
-        });
+        self.show_confirmation(ui);
+    }
+
+    fn refresh(&mut self) -> Result<(), Box<dyn Error>> {
+        self.status = Some(ToolManager::status(self.tool, &self.context)?);
+
+        Ok(())
     }
 
     /// Takes the outcome of the running operation, once it is over.
@@ -95,11 +100,8 @@ impl ToolsGui {
         self.message = outcome.unwrap_or_else(|error| error);
         self.running_operation = None;
 
-        match ToolManager::status(self.tool, self.project_root.as_deref()) {
-            Ok(status) => self.status = status,
-            Err(error) => {
-                self.message = format!("{}\nStatus refresh failed: {error}", self.message)
-            }
+        if let Err(error) = self.refresh() {
+            self.message = format!("{}\nÉchec de l’actualisation : {error}", self.message);
         }
     }
 
@@ -117,11 +119,8 @@ impl ToolsGui {
         });
 
         if previous_tool != self.tool {
-            match ToolManager::status(self.tool, self.project_root.as_deref()) {
-                Ok(status) => {
-                    self.status = status;
-                    self.message.clear();
-                }
+            match self.refresh() {
+                Ok(()) => self.message.clear(),
                 Err(error) => {
                     self.tool = previous_tool;
                     self.message = error.to_string();
@@ -133,7 +132,7 @@ impl ToolsGui {
     /// The state of the selected tool, and what can be done to it.
     fn show_tool(&mut self, ui: &mut egui::Ui) {
         let Self {
-            project_root,
+            context,
             tool,
             status,
             message,
@@ -142,6 +141,9 @@ impl ToolsGui {
             running_operation,
         } = self;
         let tool = *tool;
+        let Some(status) = status else {
+            return;
+        };
 
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -160,7 +162,10 @@ impl ToolsGui {
             Tool::Biome => BiomeInstallation::minimum_version()
                 .map(|version| format!(">= {version}"))
                 .unwrap_or_else(|error| error.to_string()),
-            Tool::Rustfmt => "Chaîne Rust active".to_owned(),
+            Tool::Rustfmt => context.rust().toolchain().map_or_else(
+                || "Chaîne Rust native".to_owned(),
+                |toolchain| format!("Chaîne {toolchain}"),
+            ),
         };
         let managed_version = match tool {
             Tool::Biome => BiomeInstallation::managed_version()
@@ -255,8 +260,11 @@ impl ToolsGui {
                 if status.managed_installed() {
                     *pending_removal = Some(ToolOperation::Reinstall);
                 } else {
-                    *running_operation =
-                        Some(RunningOperation::start(ToolOperation::Install, tool));
+                    *running_operation = Some(RunningOperation::start(
+                        ToolOperation::Install,
+                        tool,
+                        context.clone(),
+                    ));
                 }
             }
 
@@ -275,7 +283,7 @@ impl ToolsGui {
                 .add_enabled(!busy, egui::Button::new("Actualiser"))
                 .clicked()
             {
-                match ToolManager::status(tool, project_root.as_deref()) {
+                match ToolManager::status(tool, context) {
                     Ok(refreshed) => {
                         *status = refreshed;
                         *message = "État actualisé".to_owned();
@@ -365,7 +373,11 @@ impl ToolsGui {
                     if ui.add(confirm).clicked()
                         && let Some(operation) = self.pending_removal.take()
                     {
-                        self.running_operation = Some(RunningOperation::start(operation, tool));
+                        self.running_operation = Some(RunningOperation::start(
+                            operation,
+                            tool,
+                            self.context.clone(),
+                        ));
                     }
                 });
             });

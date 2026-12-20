@@ -10,7 +10,23 @@ fn multiple_workspaces() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--crate",
+            "backend/engine",
+            "2018",
+            "--crate",
+            "backend/parser",
+            "2018",
+            "--crate",
+            "legacy/old",
+            "2018",
+            "--crate",
+            "tool",
+            "2015",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -63,26 +79,21 @@ fn multiple_workspaces() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        fs::remove_file(root.join("Cargo.toml"))?;
-
         for (path, content) in [
             ("backend/Cargo.toml", "[workspace]\nmembers = [\"*\"]\n"),
             (
                 "backend/engine/Cargo.toml",
                 "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2018\"\n",
             ),
-            ("backend/engine/src/lib.rs", ""),
             (
                 "backend/parser/Cargo.toml",
                 "[package]\nname = \"parser\"\nversion = \"0.1.0\"\nedition = \"2018\"\n",
             ),
-            ("backend/parser/src/lib.rs", ""),
             ("legacy/Cargo.toml", "[workspace]\nmembers = [\"old\"]\n"),
             (
                 "legacy/old/Cargo.toml",
                 "[package]\nname = \"old\"\nversion = \"0.1.0\"\nedition = \"2018\"\n",
             ),
-            ("legacy/old/src/lib.rs", ""),
             (
                 "tool/Cargo.toml",
                 "[package]\nname = \"tool\"\nversion = \"0.1.0\"\n",
@@ -90,10 +101,6 @@ fn multiple_workspaces() -> Result<(), Box<dyn Error>> {
             ("tool/src/lib.rs", ""),
         ] {
             let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
             fs::write(path, content)?;
         }
@@ -139,6 +146,8 @@ fn multiple_workspaces() -> Result<(), Box<dyn Error>> {
         assert!(fs::read_to_string(root.join("tool/Cargo.toml"))?.contains(r#"edition = "2024""#));
 
         let metadata = command("cargo")
+            .env("RUSTUP_TOOLCHAIN", "stable")
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .args(["metadata", "--no-deps", "--offline", "--format-version=1"])
             .args(["--manifest-path", "backend/Cargo.toml"])
             .output()?;
@@ -150,6 +159,8 @@ fn multiple_workspaces() -> Result<(), Box<dyn Error>> {
         );
 
         let legacy = command("cargo")
+            .env("RUSTUP_TOOLCHAIN", "stable")
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .args(["metadata", "--no-deps", "--offline", "--format-version=1"])
             .args(["--manifest-path", "legacy/Cargo.toml"])
             .output()?;

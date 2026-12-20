@@ -20,10 +20,6 @@ impl Scope {
             Self::Language => Path::new(""),
         }
     }
-
-    pub(crate) fn is_project(&self) -> bool {
-        matches!(self, Self::Project(_))
-    }
 }
 
 impl fmt::Display for Scope {

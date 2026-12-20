@@ -7,7 +7,8 @@ use std::{
 
 use crate::{
     cli, routing,
-    tools::{BiomeInstallation, ToolManager, ToolProjection, run_formatter},
+    rust_projects::RustContext,
+    tools::{BiomeInstallation, ToolContext, ToolManager, ToolProjection, run_formatter},
 };
 use standardizer_common::tools::Tool;
 
@@ -24,15 +25,24 @@ impl Biome {
     /// The Biome that applies to the repository at `root`, if one is compatible.
     pub(crate) fn find(root: &Path) -> Result<Option<Self>, Box<dyn Error>> {
         Ok(
-            ToolManager::resolve(Tool::Biome, Some(root))?.map(|tool| Self {
+            ToolManager::resolve(Tool::Biome, &Self::context(root))?.map(|tool| Self {
                 root: root.to_path_buf(),
                 executable: tool.path().to_path_buf(),
             }),
         )
     }
 
-    /// Like `find`, after offering to install Biome when none is compatible.
-    pub(crate) fn require(root: &Path) -> Result<Option<Self>, Box<dyn Error>> {
+    /// Biome runs from the root of the repository, whatever the toolchain.
+    fn context(root: &Path) -> ToolContext {
+        ToolContext::new(
+            Some(root.to_path_buf()),
+            RustContext::new(root.to_path_buf(), None, None),
+        )
+    }
+
+    /// Like `find`, telling how to install Biome when none is compatible.
+    /// Only a correction, which may modify the machine, `offer`s to install it.
+    pub(crate) fn require(root: &Path, offer: bool) -> Result<Option<Self>, Box<dyn Error>> {
         if let Some(biome) = Self::find(root)? {
             return Ok(Some(biome));
         }
@@ -43,14 +53,14 @@ impl Biome {
 
         eprintln!("standardizer: Biome >= {} requis", minimum_version,);
 
-        if cli::is_interactive() {
+        if offer && cli::is_interactive() {
             let managed_version = BiomeInstallation::managed_version()?;
 
             if cli::confirm(&format!(
                 "Installer Biome {} avec Standardizer maintenant ? [y/N] ",
                 managed_version,
             ))? {
-                let executable = ToolManager::install(Tool::Biome)?;
+                let executable = ToolManager::install(Tool::Biome, &Self::context(root))?;
 
                 if BiomeInstallation::is_compatible(&executable)? {
                     return Ok(Some(Self {
@@ -62,10 +72,7 @@ impl Biome {
                 return Err("Biome was installed but could not be verified".into());
             }
         } else {
-            eprintln!(
-                "standardizer: CI/non-interactif : \
-                 `standardizer tools install biome`"
-            );
+            eprintln!("standardizer: installez-le avec `standardizer tools install biome`");
         }
 
         Ok(None)

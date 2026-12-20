@@ -139,7 +139,12 @@ fn duplicate_project_properties() -> Result<(), Box<dyn Error>> {
         assert!(head_after.status.success());
         assert_eq!(head_after.stdout, head_before.stdout);
 
-        assert_eq!(fs::read(&exclusions)?, exclusions_before);
+        let exclusions_after = fs::read(&exclusions)?;
+        assert!(exclusions_after.starts_with(&exclusions_before));
+        assert!(
+            exclusions_after
+                .ends_with(b"!/.standardizer/\n/.standardizer/*\n!/.standardizer/team.json\n")
+        );
 
         Ok(())
     });

@@ -39,4 +39,26 @@ impl RepositoryPath {
             path.to_string_lossy().into_owned()
         }
     }
+
+    /// `path` as written in a Cargo manifest, with `/` separators. Only the
+    /// separators of the platform are converted: elsewhere a backslash belongs
+    /// to a name. A name that is not UTF-8 cannot be written.
+    pub(crate) fn manifest_text(path: &Path) -> Result<String, String> {
+        let text = path.to_str().ok_or_else(|| {
+            format!(
+                "{} cannot be written in a Cargo manifest: it is not valid UTF-8",
+                Self::display(path)
+            )
+        })?;
+
+        if text.is_empty() {
+            return Ok(".".to_owned());
+        }
+
+        Ok(if cfg!(windows) {
+            text.replace('\\', "/")
+        } else {
+            text.to_owned()
+        })
+    }
 }

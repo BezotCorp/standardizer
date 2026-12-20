@@ -10,7 +10,19 @@ fn literal_rust_exclusion() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2021",
+            "--crate",
+            "crates/engine",
+            "2021",
+            "--crate",
+            "crates/extra",
+            "2021",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -72,18 +84,12 @@ fn literal_rust_exclusion() -> Result<(), Box<dyn Error>> {
                 "crates/engine/Cargo.toml",
                 "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
             ),
-            ("crates/engine/src/lib.rs", ""),
             (
                 "crates/extra/Cargo.toml",
                 "[package]\nname = \"extra\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
             ),
-            ("crates/extra/src/lib.rs", ""),
         ] {
             let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
             fs::write(path, content)?;
         }
@@ -112,6 +118,8 @@ fn literal_rust_exclusion() -> Result<(), Box<dyn Error>> {
         );
 
         let metadata = command("cargo")
+            .env("RUSTUP_TOOLCHAIN", "stable")
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .args(["metadata", "--no-deps", "--offline", "--format-version=1"])
             .args(["--manifest-path", "crates/extra/Cargo.toml"])
             .output()?;

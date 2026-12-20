@@ -10,7 +10,9 @@ fn unavailable_rust_toolchain() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2018"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -72,10 +74,6 @@ fn unavailable_rust_toolchain() -> Result<(), Box<dyn Error>> {
         ] {
             let path = root.join(path);
 
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-
             fs::write(path, content)?;
         }
 
@@ -85,10 +83,15 @@ fn unavailable_rust_toolchain() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"toolchain":"1.31.7"}}"#,
+            r#"{"rust":{"version":"1.31.7"}}"#,
         )?;
 
+        let rustup_home = root.join(".git/isolated-rustup");
+        fs::create_dir(&rustup_home)?;
+
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
+            .env("RUSTUP_HOME", &rustup_home)
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .arg("fix")
             .output()?;
 
@@ -99,15 +102,19 @@ fn unavailable_rust_toolchain() -> Result<(), Box<dyn Error>> {
         );
 
         assert!(
-            String::from_utf8_lossy(&output.stderr)
-                .contains("Rustfmt is unavailable for toolchain 1.31.7")
+            String::from_utf8_lossy(&output.stderr).contains("Rustfmt is unavailable")
+                && String::from_utf8_lossy(&output.stderr).contains("toolchain 1.31.7")
         );
         assert_eq!(
             fs::read_to_string(root.join("src/lib.rs"))?,
             "pub fn  engine() {}\n"
         );
 
-        let toolchains = command("rustup").args(["toolchain", "list"]).output()?;
+        let toolchains = command("rustup")
+            .env("RUSTUP_HOME", &rustup_home)
+            .env("RUSTUP_AUTO_INSTALL", "0")
+            .args(["toolchain", "list"])
+            .output()?;
 
         assert!(toolchains.status.success());
         assert!(!String::from_utf8(toolchains.stdout)?.contains("1.31.7"));

@@ -10,7 +10,9 @@ fn outdated_rust_toolchain() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2018"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -74,7 +76,7 @@ fn outdated_rust_toolchain() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"edition":"2024","toolchain":"1.70.0"}}"#,
+            r#"{"rust":{"edition":"2024","version":"1.70.0"}}"#,
         )?;
 
         let manifest = fs::read(root.join("Cargo.toml"))?;
@@ -85,7 +87,10 @@ fn outdated_rust_toolchain() -> Result<(), Box<dyn Error>> {
         let stderr = String::from_utf8_lossy(&output.stderr);
 
         assert!(!output.status.success());
-        assert!(stderr.contains("does not support edition 2024"), "{stderr}");
+        assert!(
+            stderr.contains("edition 2024 (team configuration, language) requires Rust 1.85"),
+            "{stderr}"
+        );
         assert_eq!(fs::read(root.join("Cargo.toml"))?, manifest);
         assert!(!root.join("rust-toolchain.toml").exists());
         Ok(())

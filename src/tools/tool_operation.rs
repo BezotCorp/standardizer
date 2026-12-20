@@ -1,4 +1,4 @@
-use crate::tools::ToolManager;
+use crate::tools::{ToolContext, ToolManager};
 use standardizer_common::tools::Tool;
 
 /// What the tool manager does to the installation of a tool.
@@ -39,26 +39,27 @@ impl ToolOperation {
                 "La copie de Biome gérée par Standardizer sera supprimée. Les installations externes ne seront pas modifiées.",
             ),
             (Tool::Rustfmt, Self::Reinstall) => Some(
-                "Rustfmt sera désinstallé avant d’être réinstallé. En cas d’échec, Rustfmt pourrait rester indisponible pour tous les projets et applications utilisant la chaîne Rust active.",
+                "Rustfmt sera désinstallé avant d’être réinstallé. En cas d’échec, Rustfmt pourrait rester indisponible pour tous les projets et applications utilisant la chaîne Rust du contexte affiché.",
             ),
             (Tool::Rustfmt, Self::Uninstall) => Some(
-                "Cette désinstallation affectera tous les projets et applications utilisant la chaîne Rust active, notamment les éditeurs de code. Cette opération ne concerne pas uniquement Standardizer.",
+                "Cette désinstallation affectera tous les projets et applications utilisant la chaîne Rust du contexte affiché, notamment les éditeurs de code. Cette opération ne concerne pas uniquement Standardizer.",
             ),
         }
     }
 
-    /// Performs the operation, and tells the outcome to the person.
-    pub(crate) fn execute(self, tool: Tool) -> Result<String, String> {
+    /// Performs the operation in `context`, and tells the outcome to the
+    /// person.
+    pub(crate) fn execute(self, tool: Tool, context: &ToolContext) -> Result<String, String> {
         let name = tool.display_name();
 
         match self {
-            Self::Install => ToolManager::install(tool)
+            Self::Install => ToolManager::install(tool, context)
                 .map(|path| format!("{name} installé : {}", path.display()))
                 .map_err(|error| format!("Échec de l’installation : {error}")),
-            Self::Reinstall => ToolManager::reinstall(tool)
+            Self::Reinstall => ToolManager::reinstall(tool, context)
                 .map(|path| format!("{name} réinstallé : {}", path.display()))
                 .map_err(|error| format!("Échec de la réinstallation : {error}")),
-            Self::Uninstall => ToolManager::uninstall(tool)
+            Self::Uninstall => ToolManager::uninstall(tool, context)
                 .map(|removed| {
                     if removed {
                         format!("{name} : installation désinstallée")

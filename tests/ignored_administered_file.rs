@@ -10,7 +10,9 @@ fn ignored_administered_file() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2018"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -79,7 +81,7 @@ fn ignored_administered_file() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"toolchain":"stable"}}"#,
+            r#"{"rust":{"version":"stable"}}"#,
         )?;
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))

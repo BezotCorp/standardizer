@@ -10,7 +10,16 @@ fn incompatible_rust_conventions() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2015",
+            "--crate",
+            "crates/engine",
+            "2015",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -73,10 +82,6 @@ fn incompatible_rust_conventions() -> Result<(), Box<dyn Error>> {
         ] {
             let path = root.join(path);
 
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-
             fs::write(path, content)?;
         }
 
@@ -90,25 +95,25 @@ fn incompatible_rust_conventions() -> Result<(), Box<dyn Error>> {
                 r#"{"rust":{"edition":"2024"}}"#,
                 "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.package]\nrust-version = \"1.70\"\n",
                 "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nrust-version.workspace = true\n",
-                "edition 2024 (team configuration, language) is not supported by rust_version 1.70 (native Cargo manifest)",
+                "edition 2024 (team configuration, language) requires Rust 1.85, but rust-version is 1.70 (native Cargo manifest)",
             ),
             (
-                r#"{"rust":{"rust_version":"1.50"}}"#,
+                r#"{"rust":{"min_version":"1.50","edition":"2021"}}"#,
                 "[workspace]\nmembers = [\"crates/*\"]\n",
                 "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-                "edition 2021 (native Cargo manifest) is not supported by rust_version 1.50 (team configuration, language)",
+                "edition 2021 (team configuration, language) requires Rust 1.56, but min_version is 1.50 (team configuration, language)",
             ),
             (
-                r#"{"rust":{"rust_version":"1.50"}}"#,
-                "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.package]\nedition = \"2021\"\n",
-                "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition.workspace = true\n",
-                "edition 2021 (native Cargo manifest)",
+                r#"{"rust":{"min_version":"1.60"}}"#,
+                "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.package]\nversion = \"0.1.0\"\n",
+                "[package]\nname = \"engine\"\nversion.workspace = true\nedition = \"2021\"\n",
+                "inherits package.version from its workspace, which Rust 1.60 cannot read; workspace inheritance requires Rust 1.64",
             ),
             (
                 r#"{"rust":{"edition":"2024"}}"#,
                 "[workspace]\nmembers = [\"crates/*\"]\n",
                 "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nrust-version = \"1\"\n",
-                "is not supported by rust_version 1 (native Cargo manifest)",
+                "requires Rust 1.85, but rust-version is 1 (native Cargo manifest)",
             ),
         ] {
             fs::write(root.join(".standardizer/team.json"), configuration)?;

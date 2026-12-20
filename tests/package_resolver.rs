@@ -10,7 +10,9 @@ fn package_resolver() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2024"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -63,21 +65,10 @@ fn package_resolver() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        for (path, content) in [
-            (
-                "Cargo.toml",
-                "[package]\nname = \"root\"\nversion = \"0.1.0\"\nedition = \"2024\"\nresolver = \"2\"\n\n[workspace]\n",
-            ),
-            ("src/lib.rs", ""),
-        ] {
-            let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-
-            fs::write(path, content)?;
-        }
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"root\"\nversion = \"0.1.0\"\nedition = \"2024\"\nresolver = \"2\"\n\n[workspace]\n",
+        )?;
 
         git(&["add", "--all"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;
@@ -85,7 +76,7 @@ fn package_resolver() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"resolver":"3"}}"#,
+            r#"{"rust":{"edition":"2024"}}"#,
         )?;
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
@@ -103,7 +94,30 @@ fn package_resolver() -> Result<(), Box<dyn Error>> {
             "[package]\nname = \"root\"\nversion = \"0.1.0\"\nedition = \"2024\"\nresolver = \"3\"\n\n[workspace]\n"
         );
 
+        let path = root.join("Cargo.toml");
+        let duplicate =
+            fs::read_to_string(&path)?.replace("[workspace]", "[workspace]\nresolver = \"3\"");
+
+        fs::write(&path, duplicate)?;
+
+        let result = command(env!("CARGO_BIN_EXE_standardizer"))
+            .arg("fix")
+            .output()?;
+
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+
+        let manifest = fs::read_to_string(path)?;
+
+        assert_eq!(manifest.matches("resolver").count(), 1);
+        assert!(manifest.contains("resolver = \"3\""));
+
         let metadata = command("cargo")
+            .env("RUSTUP_TOOLCHAIN", "stable")
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .args(["metadata", "--no-deps", "--offline", "--format-version=1"])
             .args(["--manifest-path", "Cargo.toml"])
             .output()?;

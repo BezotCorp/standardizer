@@ -11,7 +11,9 @@ fn resumed_diverged_transaction() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2018"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -111,7 +113,6 @@ fn resumed_diverged_transaction() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(&transactions)?;
         fs::create_dir_all(&entry)?;
         fs::write(transactions.join("entry_count"), "1")?;
-        fs::write(transactions.join(".gitignore"), "*\n")?;
         fs::write(entry.join("path"), "Cargo.toml")?;
         fs::write(entry.join("before.sha256"), digest(before))?;
         fs::write(entry.join("after.sha256"), digest(after))?;
@@ -128,7 +129,8 @@ fn resumed_diverged_transaction() -> Result<(), Box<dyn Error>> {
 
         fs::write(transactions.join("applying_changes"), "")?;
 
-        fs::write(root.join("Cargo.toml"), "# developer\n")?;
+        let diverged = format!("# developer\n{before}");
+        fs::write(root.join("Cargo.toml"), &diverged)?;
         let index = git(&["ls-files", "--stage", "--", "Cargo.toml"])?;
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
@@ -141,10 +143,7 @@ fn resumed_diverged_transaction() -> Result<(), Box<dyn Error>> {
             stderr.contains("changed since the interruption"),
             "{stderr}"
         );
-        assert_eq!(
-            fs::read_to_string(root.join("Cargo.toml"))?,
-            "# developer\n"
-        );
+        assert_eq!(fs::read_to_string(root.join("Cargo.toml"))?, diverged);
         assert_eq!(git(&["ls-files", "--stage", "--", "Cargo.toml"])?, index);
         assert!(!root.join(".standardizer/transactions").exists());
         assert!(!root.join(".standardizer/prepared").exists());

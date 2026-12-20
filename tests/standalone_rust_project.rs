@@ -10,7 +10,16 @@ fn standalone_rust_project() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2024",
+            "--crate",
+            "experiments/parser",
+            "2024",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -69,13 +78,8 @@ fn standalone_rust_project() -> Result<(), Box<dyn Error>> {
                 "experiments/parser/Cargo.toml",
                 "[package]\nname = \"parser\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
             ),
-            ("experiments/parser/src/lib.rs", ""),
         ] {
             let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
             fs::write(path, content)?;
         }
@@ -104,6 +108,8 @@ fn standalone_rust_project() -> Result<(), Box<dyn Error>> {
         );
 
         let metadata = command("cargo")
+            .env("RUSTUP_TOOLCHAIN", "stable")
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .args(["metadata", "--no-deps", "--offline", "--format-version=1"])
             .args(["--manifest-path", "experiments/parser/Cargo.toml"])
             .output()?;

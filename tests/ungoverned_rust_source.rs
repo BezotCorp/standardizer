@@ -10,7 +10,9 @@ fn ungoverned_rust_source() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2024"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -67,7 +69,6 @@ fn ungoverned_rust_source() -> Result<(), Box<dyn Error>> {
             root.join("Cargo.toml"),
             "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
         )?;
-        fs::create_dir_all(root.join("src"))?;
         fs::write(root.join("src/lib.rs"), "fn a() {}\n")?;
 
         git(&["add", "--all"])?;

@@ -2,6 +2,8 @@
 pub(crate) enum ToolSource {
     Project,
     Managed,
+    /// The toolchain the conventions select, through Rustup.
+    Toolchain,
     Path,
 }
 
@@ -11,6 +13,7 @@ impl ToolSource {
         match self {
             Self::Project => "Projet",
             Self::Managed => "Standardizer",
+            Self::Toolchain => "Chaîne Rust du projet",
             Self::Path => "Système (PATH)",
         }
     }
@@ -19,6 +22,7 @@ impl ToolSource {
         match self {
             Self::Project => "project",
             Self::Managed => "standardizer",
+            Self::Toolchain => "toolchain",
             Self::Path => "system",
         }
     }

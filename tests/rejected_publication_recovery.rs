@@ -157,17 +157,11 @@ exit 0
             String::from_utf8_lossy(&output.stderr)
         );
 
-        // Also exercise a fresh correction if recovery restored the original.
-        let output = command(env!("CARGO_BIN_EXE_standardizer"))
-            .arg("fix")
-            .output()?;
-
         assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+            !String::from_utf8_lossy(&output.stderr).contains("evaluating recovered files again")
         );
-
+        assert!(!root.join(".standardizer/transactions").exists());
+        assert!(!root.join(".standardizer/prepared").exists());
         assert_eq!(fs::read(root.join("scenario.json"))?, expected);
         assert_eq!(git(&["show", ":scenario.json"])?, expected);
 

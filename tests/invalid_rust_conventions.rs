@@ -10,7 +10,16 @@ fn invalid_rust_conventions() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2018",
+            "--crate",
+            "products/engine",
+            "2018",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -73,10 +82,6 @@ fn invalid_rust_conventions() -> Result<(), Box<dyn Error>> {
         ] {
             let path = root.join(path);
 
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-
             fs::write(path, content)?;
         }
 
@@ -100,17 +105,33 @@ fn invalid_rust_conventions() -> Result<(), Box<dyn Error>> {
                 "unknown configuration property 'rust.editon'",
             ),
             (r#"{"rust":{"edition":"2023"}}"#, "rust.edition"),
-            (r#"{"rust":{"resolver":"4"}}"#, "rust.resolver"),
-            (r#"{"rust":{"rust_version":"latest"}}"#, "rust.rust_version"),
-            (r#"{"rust":{"toolchain":"--help"}}"#, "rust.toolchain"),
+            (
+                r#"{"rust":{"resolver":"3"}}"#,
+                "unknown configuration property 'rust.resolver'",
+            ),
+            (
+                r#"{"rust":{"toolchain":"stable"}}"#,
+                "unknown configuration property 'rust.toolchain'",
+            ),
+            (
+                r#"{"rust":{"rust_version":"1.80"}}"#,
+                "unknown configuration property 'rust.rust_version'",
+            ),
+            (r#"{"rust":{"min_version":"latest"}}"#, "rust.min_version"),
+            (r#"{"rust":{"min_version":"stable"}}"#, "rust.min_version"),
+            (r#"{"rust":{"version":"--help"}}"#, "rust.version"),
+            (
+                r#"{"rust":{"version":"1.80","min_version":"1.85"}}"#,
+                "min_version 1.85 (team configuration, language) is newer than version 1.80",
+            ),
             (r#"{"rust":{"standalone":["../outside"]}}"#, "invalid path"),
             (
                 r#"{"rust":{"workspaces":{".":{"members":["{a,b}/*"]}}}}"#,
                 "Cargo does not expand braces",
             ),
             (
-                r#"{"rust":{"edition":"2024","rust_version":"1.70"}}"#,
-                "is not supported by rust_version 1.70",
+                r#"{"rust":{"edition":"2024","min_version":"1.70"}}"#,
+                "requires Rust 1.85, but min_version is 1.70",
             ),
         ] {
             fs::write(root.join(".standardizer/team.json"), configuration)?;
@@ -132,7 +153,12 @@ fn invalid_rust_conventions() -> Result<(), Box<dyn Error>> {
                 git(&["status", "--porcelain=v1", "--untracked-files=all"])?,
                 status_before
             );
-            assert_eq!(fs::read(root.join(".git/info/exclude"))?, exclusions_before);
+            let exclusions_after = fs::read(root.join(".git/info/exclude"))?;
+            assert!(exclusions_after.starts_with(&exclusions_before));
+            assert!(
+                exclusions_after
+                    .ends_with(b"!/.standardizer/\n/.standardizer/*\n!/.standardizer/team.json\n")
+            );
         }
 
         Ok(())

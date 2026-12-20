@@ -10,7 +10,16 @@ fn undetachable_rust_member() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2021",
+            "--crate",
+            "crates/parser",
+            "2015",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -72,10 +81,6 @@ fn undetachable_rust_member() -> Result<(), Box<dyn Error>> {
             ("crates/parser/src/lib.rs", ""),
         ] {
             let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
             fs::write(path, content)?;
         }

@@ -1,6 +1,7 @@
 use std::{cell::Cell, error::Error, path::Path};
 
 use crate::{
+    configuration::StandardizerDirectory,
     transactions::{TransactionEntry, TransactionHost},
     versioning_system::{GitRepository, StagingInstruction},
 };
@@ -45,15 +46,27 @@ where
     }
 
     fn requires_reprojection(&self) -> bool {
-        self.diverged() || self.rejected()
+        self.diverged()
     }
 
     fn contains(&self, path: &Path) -> Result<bool, Box<dyn Error>> {
         self.repository.contains_parents(path)
     }
 
-    fn validate_entry(&self, entry: &TransactionEntry) -> Result<(), Box<dyn Error>> {
-        StagingInstruction::decode(entry.versioning())?;
+    /// Neither Git internals nor local Standardizer data are corrected.
+    fn validate(&self, path: &Path, versioning: &[u8]) -> Result<(), Box<dyn Error>> {
+        if path
+            .components()
+            .any(|component| component.as_os_str().eq_ignore_ascii_case(".git"))
+        {
+            return Err("the destination targets Git internals".into());
+        }
+
+        if StandardizerDirectory::is_local(path) {
+            return Err("the destination targets local Standardizer data".into());
+        }
+
+        StagingInstruction::decode(versioning)?;
 
         Ok(())
     }
@@ -87,8 +100,7 @@ where
         }
 
         for (entry, instruction) in instructions {
-            if instruction.staging_allowed()
-                && (valid || !instruction.requires_validation())
+            if (valid || !instruction.requires_validation())
                 && self.repository.stage(entry, instruction.into_request())?
             {
                 self.diverged.set(true);

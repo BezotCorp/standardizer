@@ -10,7 +10,19 @@ fn centralized_rust_exception() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2018",
+            "--crate",
+            "crates/engine",
+            "2024",
+            "--crate",
+            "crates/parser",
+            "2024",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -69,18 +81,12 @@ fn centralized_rust_exception() -> Result<(), Box<dyn Error>> {
                 "crates/engine/Cargo.toml",
                 "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2024\" # pinned\nrust-version = \"1.90\"\n",
             ),
-            ("crates/engine/src/lib.rs", ""),
             (
                 "crates/parser/Cargo.toml",
                 "[package]\nname = \"parser\"\nversion = \"0.1.0\"\nedition = \"2024\" # pinned\n",
             ),
-            ("crates/parser/src/lib.rs", ""),
         ] {
             let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
             fs::write(path, content)?;
         }
@@ -114,6 +120,8 @@ fn centralized_rust_exception() -> Result<(), Box<dyn Error>> {
         assert!(!fs::read_to_string(root.join("Cargo.toml"))?.contains("rust-version"));
 
         let metadata = command("cargo")
+            .env("RUSTUP_TOOLCHAIN", "stable")
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .args(["metadata", "--no-deps", "--offline", "--format-version=1"])
             .args(["--manifest-path", "Cargo.toml"])
             .output()?;

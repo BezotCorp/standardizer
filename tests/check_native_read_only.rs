@@ -10,7 +10,9 @@ fn check_native_read_only() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2018"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -77,7 +79,7 @@ fn check_native_read_only() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"edition":"2024","toolchain":"stable"}}"#,
+            r#"{"rust":{"edition":"2024","version":"stable"}}"#,
         )?;
 
         let index = git(&["ls-files", "--stage"])?;

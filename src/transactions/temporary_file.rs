@@ -6,11 +6,10 @@ use std::{
 
 use crate::durable_filesystem;
 
-/// Complete content prepared inside a persisted transaction entry.
-///
-/// The transaction owns this file, including after an interruption.
-/// It is published through a native rename and is never written
-/// directly into the destination.
+/// Complete content prepared in a dedicated file, such as the content file of
+/// a persisted transaction entry, which owns it even after an interruption.
+/// It is published through a native rename and is never written directly
+/// into the destination.
 ///
 /// The prepared directory and the destination must currently belong
 /// to the same filesystem.
@@ -47,6 +46,19 @@ impl TemporaryFile {
             Err(error) => return Err(error),
         }
 
+        Self::create_new(path, content, permissions)
+    }
+
+    /// Creates a new dedicated file without removing any existing file.
+    pub(crate) fn create_new(
+        path: PathBuf,
+        content: &[u8],
+        permissions: Option<Permissions>,
+    ) -> io::Result<Self> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| io::Error::other("missing prepared directory"))?;
+
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -64,6 +76,17 @@ impl TemporaryFile {
         durable_filesystem::sync_directory(parent)?;
 
         Ok(Self { path })
+    }
+
+    /// Discards an unpublished file owned by the caller.
+    pub(crate) fn discard(self) -> io::Result<()> {
+        fs::remove_file(&self.path)?;
+
+        if let Some(parent) = self.path.parent() {
+            durable_filesystem::sync_directory(parent)?;
+        }
+
+        Ok(())
     }
 
     /// Publishes the complete content through the native filesystem rename.

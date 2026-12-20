@@ -10,7 +10,25 @@ fn detached_rust_members() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2024",
+            "--crate",
+            "app",
+            "2024",
+            "--crate",
+            "linked",
+            "2024",
+            "--crate",
+            "crates/parser",
+            "2024",
+            "--crate",
+            "tools/cli",
+            "2024",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -72,28 +90,20 @@ fn detached_rust_members() -> Result<(), Box<dyn Error>> {
                 "app/Cargo.toml",
                 "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nlinked = { path = \"../linked\" }\n",
             ),
-            ("app/src/lib.rs", ""),
             (
                 "linked/Cargo.toml",
                 "[package]\nname = \"linked\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
             ),
-            ("linked/src/lib.rs", ""),
             (
                 "crates/parser/Cargo.toml",
                 "[package]\nname = \"parser\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
             ),
-            ("crates/parser/src/lib.rs", ""),
             (
                 "tools/cli/Cargo.toml",
                 "[package]\nname = \"cli\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
             ),
-            ("tools/cli/src/lib.rs", ""),
         ] {
             let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
             fs::write(path, content)?;
         }
@@ -148,6 +158,8 @@ fn detached_rust_members() -> Result<(), Box<dyn Error>> {
             "linked/Cargo.toml",
         ] {
             let metadata = command("cargo")
+                .env("RUSTUP_TOOLCHAIN", "stable")
+                .env("RUSTUP_AUTO_INSTALL", "0")
                 .args(["metadata", "--no-deps", "--offline", "--format-version=1"])
                 .args(["--manifest-path", manifest])
                 .output()?;

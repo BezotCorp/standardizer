@@ -4,25 +4,19 @@ use std::{
     error::Error,
     io,
     path::{Path, PathBuf},
-    process::Command,
 };
 
+/// The Rustfmt component of the toolchain a context selects, which Rustup
+/// installs and removes.
 pub(crate) struct RustfmtInstallation;
 
 impl RustfmtInstallation {
-    pub(crate) fn version(executable: &Path) -> Result<Option<Version>, Box<dyn Error>> {
-        Self::parse_version(Command::new(executable))
-    }
-
-    pub(crate) fn version_in(
+    /// The version of `executable`, run as it runs in `context`.
+    pub(crate) fn version(
         executable: &Path,
         context: &RustContext,
     ) -> Result<Option<Version>, Box<dyn Error>> {
-        Self::parse_version(context.command(executable))
-    }
-
-    fn parse_version(mut command: Command) -> Result<Option<Version>, Box<dyn Error>> {
-        let output = match command.arg("--version").output() {
+        let output = match context.command(executable).arg("--version").output() {
             Ok(output) => output,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(None);
@@ -41,90 +35,45 @@ impl RustfmtInstallation {
             .find_map(|token| Version::parse(token).ok()))
     }
 
-    pub(crate) fn managed_path() -> Result<PathBuf, Box<dyn Error>> {
-        let output = Command::new("rustup").args(["which", "rustfmt"]).output()?;
+    /// Where Rustup puts the Rustfmt of the toolchain of `context`.
+    pub(crate) fn managed_path(context: &RustContext) -> Result<PathBuf, Box<dyn Error>> {
+        let output = Self::rustup(context, &["which", "rustfmt"])?;
 
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr)
-                .trim()
-                .to_owned()
-                .into());
-        }
-
-        Ok(PathBuf::from(String::from_utf8(output.stdout)?.trim()))
+        Ok(PathBuf::from(String::from_utf8(output)?.trim()))
     }
 
-    /// Rustfmt of the toolchain selected for one project, if it is installed.
-    pub(crate) fn toolchain_path(context: &RustContext) -> Result<Option<PathBuf>, Box<dyn Error>> {
-        let output = match context
-            .command(Path::new("rustup"))
-            .args(["which", "rustfmt"])
-            .output()
-        {
-            Ok(output) => output,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
+    pub(crate) fn install(context: &RustContext) -> Result<PathBuf, Box<dyn Error>> {
+        Self::rustup(context, &["component", "add", "rustfmt"])?;
 
-        if !output.status.success() {
-            return Ok(None);
-        }
+        let path = Self::managed_path(context)?;
 
-        let path = PathBuf::from(String::from_utf8(output.stdout)?.trim());
-
-        Ok(Self::version_in(&path, context)?.map(|_| path))
-    }
-
-    pub(crate) fn install() -> Result<PathBuf, Box<dyn Error>> {
-        Self::component("add")?;
-
-        let path = Self::managed_path()?;
-
-        if Self::version(&path)?.is_none() {
+        if Self::version(&path, context)?.is_none() {
             return Err("Installed Rustfmt could not be verified".into());
         }
 
         Ok(path)
     }
 
-    /// Adds Rustfmt to the toolchain used by one project.
-    pub(crate) fn install_in(context: &RustContext) -> Result<(), Box<dyn Error>> {
-        let status = context
-            .command(Path::new("rustup"))
-            .args(["component", "add", "rustfmt"])
-            .status()?;
-
-        if !status.success() {
-            return Err("Rustup could not install Rustfmt".into());
-        }
-
-        Ok(())
+    pub(crate) fn reinstall(context: &RustContext) -> Result<PathBuf, Box<dyn Error>> {
+        Self::uninstall(context)?;
+        Self::install(context)
     }
 
-    pub(crate) fn reinstall() -> Result<PathBuf, Box<dyn Error>> {
-        Self::uninstall()?;
-        Self::install()
-    }
-
-    pub(crate) fn uninstall() -> Result<bool, Box<dyn Error>> {
-        if Self::managed_path().is_err() {
+    pub(crate) fn uninstall(context: &RustContext) -> Result<bool, Box<dyn Error>> {
+        if Self::managed_path(context).is_err() {
             return Ok(false);
         }
 
-        Self::component("remove")?;
+        Self::rustup(context, &["component", "remove", "rustfmt"])?;
 
         Ok(true)
     }
 
-    fn component(operation: &str) -> Result<(), Box<dyn Error>> {
-        let output = Command::new("rustup")
-            .args(["component", operation, "rustfmt"])
-            .output()
-            .map_err(|error| {
-                format!(
-                    "Unable to execute Rustup: {error}. Install or repair Rustup using https://rustup.rs/"
-                )
-            })?;
+    /// Runs Rustup for the toolchain of `context` and returns what it printed.
+    fn rustup(context: &RustContext, arguments: &[&str]) -> Result<Vec<u8>, Box<dyn Error>> {
+        let output = context.rustup(arguments).output().map_err(|error| {
+            format!("Unable to execute Rustup: {error}. Install or repair Rustup using https://rustup.rs/")
+        })?;
 
         if !output.status.success() {
             return Err(String::from_utf8_lossy(&output.stderr)
@@ -133,6 +82,6 @@ impl RustfmtInstallation {
                 .into());
         }
 
-        Ok(())
+        Ok(output.stdout)
     }
 }

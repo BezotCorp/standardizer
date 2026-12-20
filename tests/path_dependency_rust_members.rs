@@ -10,7 +10,25 @@ fn path_dependency_rust_members() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2021",
+            "--crate",
+            "app",
+            "2021",
+            "--crate",
+            "shared",
+            "2021",
+            "--crate",
+            "deep",
+            "2021",
+            "--crate",
+            "vendored",
+            "2021",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -72,28 +90,20 @@ fn path_dependency_rust_members() -> Result<(), Box<dyn Error>> {
                 "app/Cargo.toml",
                 "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nshared.workspace = true\nvendored = { path = \"../vendored\" }\n",
             ),
-            ("app/src/lib.rs", ""),
             (
                 "shared/Cargo.toml",
                 "[package]\nname = \"shared\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[target.\"cfg(unix)\".dev-dependencies]\ndeep = { path = \"../deep\" }\n",
             ),
-            ("shared/src/lib.rs", ""),
             (
                 "deep/Cargo.toml",
                 "[package]\nname = \"deep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
             ),
-            ("deep/src/lib.rs", ""),
             (
                 "vendored/Cargo.toml",
                 "[package]\nname = \"vendored\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
             ),
-            ("vendored/src/lib.rs", ""),
         ] {
             let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
             fs::write(path, content)?;
         }
@@ -128,6 +138,8 @@ fn path_dependency_rust_members() -> Result<(), Box<dyn Error>> {
         );
 
         let metadata = command("cargo")
+            .env("RUSTUP_TOOLCHAIN", "stable")
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .args(["metadata", "--no-deps", "--offline", "--format-version=1"])
             .args(["--manifest-path", "Cargo.toml"])
             .output()?;

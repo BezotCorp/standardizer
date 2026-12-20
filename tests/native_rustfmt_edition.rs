@@ -10,7 +10,7 @@ fn native_rustfmt_edition() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation.args(["tracked", "--no-cargo"]).output()?;
 
     assert!(
         preparation.status.success(),
@@ -62,8 +62,6 @@ fn native_rustfmt_edition() -> Result<(), Box<dyn Error>> {
 
             Ok(output.stdout)
         };
-
-        fs::remove_file(root.join("Cargo.toml"))?;
 
         for (path, content) in [
             ("rustfmt.toml", "edition = \"2024\"\n"),

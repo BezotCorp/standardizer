@@ -7,7 +7,6 @@ use std::{
 };
 
 use crate::{
-    configuration::StandardizerDirectory,
     durable_filesystem,
     transactions::{
         BinaryPatch, CleanupWorker, ContentDigest, PlannedChange, TransactionEntry,
@@ -15,10 +14,16 @@ use crate::{
     },
 };
 
-/// The files of the single transaction a working tree may have.
+/// The files of the single transaction a working tree may have. The caller
+/// designates its two directories: the store knows nothing of the repository
+/// layout, of the versioning system or of the files it corrects.
+#[derive(Clone)]
 pub(crate) struct TransactionStore {
     root: PathBuf,
+    /// The global progress: phase markers, entry count, pending reprojection.
     directory: PathBuf,
+    /// The individual corrections.
+    prepared: PathBuf,
 }
 
 impl TransactionStore {
@@ -27,9 +32,7 @@ impl TransactionStore {
     const CONTENT: &str = "content";
     const ENTRY_COUNT: &str = "entry_count";
     const REPROJECTION_REQUIRED: &str = "reprojection_required";
-    /// Keeps the storage out of version control without touching any versioned
-    /// or shared exclusion file. It disappears with the transaction.
-    const SELF_EXCLUSION: &str = ".gitignore";
+    const DELETIONS_REQUIRED: &str = "deletions_required";
     const FILE_PATH: &str = "path";
     const BEFORE: &str = "before.sha256";
     const AFTER: &str = "after.sha256";
@@ -37,11 +40,11 @@ impl TransactionStore {
     const VERSIONING: &str = "versioning";
 
     /// Rejects invalid or duplicate destinations before persistence.
-    pub(crate) fn validate_changes(changes: &[PlannedChange]) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn validate_changes(&self, changes: &[PlannedChange]) -> Result<(), Box<dyn Error>> {
         let mut paths = BTreeSet::new();
 
         for entry in changes {
-            Self::validate_destination(entry.path())?;
+            self.validate_destination(entry.path())?;
 
             if !paths.insert(entry.path()) {
                 return Err(format!(
@@ -59,10 +62,13 @@ impl TransactionStore {
         &self.root
     }
 
-    pub(crate) fn new(root: &Path) -> Self {
+    /// `transactions` and `prepared` are relative to `root`, the directory
+    /// against which every destination is resolved.
+    pub(crate) fn new(root: &Path, transactions: &Path, prepared: &Path) -> Self {
         Self {
             root: root.to_path_buf(),
-            directory: root.join(StandardizerDirectory::TRANSACTIONS_PATH),
+            directory: root.join(transactions),
+            prepared: root.join(prepared),
         }
     }
 
@@ -130,8 +136,33 @@ impl TransactionStore {
         self.close()
     }
 
-    fn prepared(&self) -> PathBuf {
-        self.root.join(StandardizerDirectory::PREPARED_PATH)
+    pub(crate) fn deletions_required(&self) -> io::Result<bool> {
+        self.marker_exists(Self::DELETIONS_REQUIRED)
+    }
+
+    pub(crate) fn require_deletions(&self) -> io::Result<()> {
+        self.record_marker(Self::DELETIONS_REQUIRED)
+    }
+
+    pub(crate) fn finish_deletions(&self) -> io::Result<()> {
+        if self.phase()?.is_some() {
+            return Err(io::Error::other(
+                "cannot finish deletions during an active transaction",
+            ));
+        }
+
+        if self.deletions_required()? {
+            durable_filesystem::remove_file_if_present(
+                &self.directory.join(Self::DELETIONS_REQUIRED),
+            )?;
+            durable_filesystem::sync_directory(&self.directory)?;
+        }
+
+        self.close()
+    }
+
+    fn prepared(&self) -> &Path {
+        &self.prepared
     }
 
     /// The prepared content belongs to the persisted entry and remains
@@ -145,7 +176,7 @@ impl TransactionStore {
         self.validate_storage()?;
 
         let prepared = self.prepared();
-        Self::validate_directory(&prepared)?;
+        Self::validate_directory(prepared)?;
 
         let directory = self.entry_directory(number);
         Self::validate_directory(&directory)?;
@@ -185,37 +216,6 @@ impl TransactionStore {
 
     /// Records `phase` durably before removing the markers of earlier phases.
     pub(crate) fn advance(&self, phase: TransactionPhase) -> io::Result<()> {
-        self.create_directories(&self.directory)?;
-
-        let exclusion = self.directory.join(Self::SELF_EXCLUSION);
-
-        match File::create_new(&exclusion) {
-            Ok(mut file) => {
-                file.write_all(b"*\n")?;
-                file.sync_all()?;
-                durable_filesystem::sync_directory(&self.directory)?;
-            }
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                if !fs::symlink_metadata(&exclusion)?.file_type().is_file() {
-                    return Err(io::Error::other(format!(
-                        "invalid transaction exclusion: {}",
-                        exclusion.display()
-                    )));
-                }
-
-                if fs::read(&exclusion)? != b"*\n" {
-                    return Err(io::Error::other(format!(
-                        "unexpected transaction exclusion: {}",
-                        exclusion.display()
-                    )));
-                }
-
-                File::open(&exclusion)?.sync_all()?;
-                durable_filesystem::sync_directory(&self.directory)?;
-            }
-            Err(error) => return Err(error),
-        }
-
         self.record_marker(phase.marker())?;
 
         let mut obsolete = phase.earlier().peekable();
@@ -236,7 +236,7 @@ impl TransactionStore {
     pub(crate) fn persist(&self, changes: Vec<PlannedChange>) -> Result<(), Box<dyn Error>> {
         let prepared = self.prepared();
 
-        self.create_directories(&prepared)?;
+        self.create_directories(prepared)?;
 
         let count = changes.len();
 
@@ -279,7 +279,7 @@ impl TransactionStore {
             durable_filesystem::sync_directory(&directory)?;
         }
 
-        durable_filesystem::sync_directory(&prepared)?;
+        durable_filesystem::sync_directory(prepared)?;
 
         let mut count_file = File::create_new(self.directory.join(Self::ENTRY_COUNT))?;
 
@@ -331,7 +331,7 @@ impl TransactionStore {
         let entries = directories
             .iter()
             .map(|directory| {
-                Self::load_entry(directory).map_err(|error| {
+                self.load_entry(directory).map_err(|error| {
                     format!(
                         "incomplete or corrupted transaction data in {}: {error}",
                         directory.display()
@@ -387,6 +387,11 @@ impl TransactionStore {
         }
 
         let directories = self.entry_directories()?;
+        if self.phase()?.is_none()
+            && (!directories.is_empty() || self.directory.join(Self::ENTRY_COUNT).try_exists()?)
+        {
+            return Err(io::Error::other("transaction data without a phase"));
+        }
 
         if directories.is_empty() {
             return Ok(());
@@ -449,8 +454,8 @@ impl TransactionStore {
         let prepared = self.prepared();
 
         if prepared.try_exists()? {
-            durable_filesystem::sync_directory(&prepared)?;
-            fs::remove_dir(&prepared)?;
+            durable_filesystem::sync_directory(prepared)?;
+            fs::remove_dir(prepared)?;
 
             if let Some(parent) = prepared.parent() {
                 durable_filesystem::sync_directory(parent)?;
@@ -464,7 +469,7 @@ impl TransactionStore {
         durable_filesystem::sync_directory(&self.directory)?;
 
         let last = self.phase()?;
-        let pending = self.reprojection_required()?;
+        let pending = self.reprojection_required()? | self.deletions_required()?;
 
         durable_filesystem::remove_file_if_present(&self.directory.join(Self::ENTRY_COUNT))?;
 
@@ -485,31 +490,32 @@ impl TransactionStore {
             return Ok(());
         }
 
-        durable_filesystem::remove_file_if_present(&self.directory.join(Self::SELF_EXCLUSION))?;
-        durable_filesystem::sync_directory(&self.directory)?;
-
-        match fs::remove_dir(&self.directory) {
-            Ok(()) => {
-                if let Some(parent) = self.directory.parent() {
-                    durable_filesystem::sync_directory(parent)?;
-
-                    // `.standardizer` also holds the configuration.
-                    match fs::remove_dir(parent) {
-                        Ok(()) => durable_filesystem::sync_directory(&self.root)?,
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                ErrorKind::DirectoryNotEmpty | ErrorKind::NotFound
-                            ) => {}
-                        Err(error) => return Err(error),
-                    }
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+        // Data the store does not own is left where it is: the directory then
+        // stays, and so does its parent.
+        if Self::remove_empty_directory(&self.directory)?
+            && let Some(parent) = self.directory.parent()
+            && parent != self.root
+        {
+            Self::remove_empty_directory(parent)?;
         }
 
         Ok(())
+    }
+
+    /// Removes `directory` if it is empty. Returns whether it is gone.
+    fn remove_empty_directory(directory: &Path) -> io::Result<bool> {
+        match fs::remove_dir(directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(true),
+            Err(error) if error.kind() == ErrorKind::DirectoryNotEmpty => return Ok(false),
+            Err(error) => return Err(error),
+        }
+
+        if let Some(parent) = directory.parent() {
+            durable_filesystem::sync_directory(parent)?;
+        }
+
+        Ok(true)
     }
 
     fn entry_directories(&self) -> io::Result<Vec<PathBuf>> {
@@ -517,7 +523,7 @@ impl TransactionStore {
 
         let prepared = self.prepared();
 
-        match fs::symlink_metadata(&prepared) {
+        match fs::symlink_metadata(prepared) {
             Ok(metadata) if metadata.file_type().is_dir() => {}
             Ok(_) => {
                 return Err(io::Error::other("invalid prepared transaction directory"));
@@ -563,8 +569,10 @@ impl TransactionStore {
             .collect()
     }
 
-    /// Transaction entries cannot target Git internals or their own storage.
-    pub(crate) fn validate_destination(path: &Path) -> Result<(), Box<dyn Error>> {
+    /// A destination is a relative path that stays below the root and outside
+    /// the storage of the transaction, whatever the case of its names. What
+    /// else it may not target is for the host to decide.
+    fn validate_destination(&self, path: &Path) -> Result<(), Box<dyn Error>> {
         if path.as_os_str().is_empty()
             || !path
                 .components()
@@ -573,20 +581,22 @@ impl TransactionStore {
             return Err("invalid transaction destination".into());
         }
 
-        if path.components().any(|component| {
-            component
-                .as_os_str()
-                .to_string_lossy()
-                .eq_ignore_ascii_case(".git")
-        }) {
-            return Err(format!(
-                "transaction destination targets Git internals: {}",
-                path.display()
-            )
-            .into());
-        }
+        let inside = |storage: &Path| {
+            let Ok(storage) = storage.strip_prefix(&self.root) else {
+                return false;
+            };
+            let mut components = path.components();
 
-        if StandardizerDirectory::is_transient(path) {
+            storage.components().all(|expected| {
+                components.next().is_some_and(|actual| {
+                    actual
+                        .as_os_str()
+                        .eq_ignore_ascii_case(expected.as_os_str())
+                })
+            })
+        };
+
+        if inside(&self.directory) || inside(&self.prepared) {
             return Err(format!(
                 "transaction destination targets transaction storage: {}",
                 path.display()
@@ -646,7 +656,7 @@ impl TransactionStore {
         Self::read_patch(&self.existing_entry_directory(number)?)
     }
 
-    fn load_entry(directory: &Path) -> Result<TransactionEntry, Box<dyn Error>> {
+    fn load_entry(&self, directory: &Path) -> Result<TransactionEntry, Box<dyn Error>> {
         let read = |name: &str| Self::read_data(directory, name);
         let digest = |name: &str| -> Result<Option<ContentDigest>, Box<dyn Error>> {
             Ok(ContentDigest::decode(std::str::from_utf8(&read(name)?)?)
@@ -655,7 +665,7 @@ impl TransactionStore {
 
         let path = Self::path_from(read(Self::FILE_PATH)?)?;
 
-        Self::validate_destination(&path)?;
+        self.validate_destination(&path)?;
 
         // Validate every persisted patch before any publication,
         // without allocating its inserted content.
@@ -720,7 +730,7 @@ impl TransactionStore {
     fn validate_storage(&self) -> io::Result<()> {
         Self::validate_directory(&self.root)?;
 
-        for directory in [&self.directory, &self.prepared()] {
+        for directory in [self.directory.as_path(), self.prepared()] {
             let relative = directory
                 .strip_prefix(&self.root)
                 .map_err(io::Error::other)?;

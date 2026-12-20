@@ -10,7 +10,16 @@ fn contradictory_rust_declarations() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2018",
+            "--crate",
+            "products/engine",
+            "2018",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -73,10 +82,6 @@ fn contradictory_rust_declarations() -> Result<(), Box<dyn Error>> {
         ] {
             let path = root.join(path);
 
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-
             fs::write(path, content)?;
         }
 
@@ -112,7 +117,7 @@ fn contradictory_rust_declarations() -> Result<(), Box<dyn Error>> {
             ),
             (
                 r#"{"rust":{"projects":{"products/engine":{"resolver":"2"}}}}"#,
-                "can only be declared for its workspace",
+                "unknown configuration property 'rust.projects.products/engine.resolver'",
             ),
         ] {
             fs::write(root.join(".standardizer/team.json"), configuration)?;
@@ -134,7 +139,12 @@ fn contradictory_rust_declarations() -> Result<(), Box<dyn Error>> {
                 git(&["status", "--porcelain=v1", "--untracked-files=all"])?,
                 status_before
             );
-            assert_eq!(fs::read(root.join(".git/info/exclude"))?, exclusions_before);
+            let exclusions_after = fs::read(root.join(".git/info/exclude"))?;
+            assert!(exclusions_after.starts_with(&exclusions_before));
+            assert!(
+                exclusions_after
+                    .ends_with(b"!/.standardizer/\n/.standardizer/*\n!/.standardizer/team.json\n")
+            );
         }
 
         Ok(())

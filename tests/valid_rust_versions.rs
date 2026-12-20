@@ -10,7 +10,9 @@ fn valid_rust_versions() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2021"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -63,6 +65,7 @@ fn valid_rust_versions() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
+        git(&["add", "--all"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;
 
         fs::create_dir_all(root.join(".standardizer"))?;
@@ -77,7 +80,7 @@ fn valid_rust_versions() -> Result<(), Box<dyn Error>> {
 
             fs::write(
                 root.join(".standardizer/team.json"),
-                format!(r#"{{"rust":{{"rust_version":"{version}"}}}}"#),
+                format!(r#"{{"rust":{{"min_version":"{version}"}}}}"#),
             )?;
 
             let output = command(env!("CARGO_BIN_EXE_standardizer"))

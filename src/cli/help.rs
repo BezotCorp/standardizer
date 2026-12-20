@@ -21,8 +21,9 @@ Options:
 );
 
 pub(crate) const RESUME_HELP: &str = "\
-Complete a correction interrupted before its end, without starting a new one.
-Run it before working on the repository again: `fix` also does it first.
+Complete a correction interrupted before its end. Files the interruption left
+to evaluate again are corrected; nothing else is. Succeeds when no correction
+was interrupted. `fix` recovers the same way first, then corrects everything.
 
 Usage: standardizer resume
 

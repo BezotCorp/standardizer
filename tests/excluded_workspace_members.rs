@@ -10,7 +10,19 @@ fn excluded_workspace_members() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2018",
+            "--crate",
+            "crates/engine",
+            "2018",
+            "--crate",
+            "crates/excluded",
+            "2018",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -78,10 +90,6 @@ fn excluded_workspace_members() -> Result<(), Box<dyn Error>> {
             ),
         ] {
             let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
             fs::write(path, content)?;
         }

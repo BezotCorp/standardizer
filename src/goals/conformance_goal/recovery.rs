@@ -1,13 +1,14 @@
 use std::error::Error;
 
 use crate::{
-    goals::{ConformancePipeline, TrackedStorage},
+    configuration::StandardizerDirectory,
     tools::Biome,
     transactions::Transaction,
     versioning_system::{GitRepository, GitTransactionHost},
 };
 
-/// Recovery as run by `resume`, and by `fix` before it starts.
+/// What `fix` and `resume` both do first, the same way, while holding the
+/// single correction lock of the working tree.
 pub(crate) struct Recovery<'a> {
     repository: &'a GitRepository,
 }
@@ -17,39 +18,20 @@ impl<'a> Recovery<'a> {
         Self { repository }
     }
 
-    /// The `resume` command.
-    pub(crate) fn run() -> Result<(), Box<dyn Error>> {
-        let repository = GitRepository::discover()?;
-        let _lock = repository.fix_lock()?;
+    /// Brings the index in line with the policy of `.standardizer`, then
+    /// completes an interrupted transaction. Returns whether the files are as
+    /// it left them, with nothing left to project again.
+    pub(crate) fn prepare(&self) -> Result<bool, Box<dyn Error>> {
+        let directory = StandardizerDirectory::new(self.repository);
 
-        eprintln!("standardizer: do not modify the repository while `resume` is running");
-
-        if !Recovery::new(&repository).recover()? {
-            eprintln!("standardizer: evaluating recovered files again");
-
-            if !ConformancePipeline::new(&repository).correct()? {
-                return Err("conformance failed after recovery".into());
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Whether the files are as the interrupted transaction left them, with
-    /// nothing left to project again. The caller holds the correction lock.
-    pub(crate) fn recover(&self) -> Result<bool, Box<dyn Error>> {
-        if let Some(storage) = TrackedStorage::inspect(self.repository)? {
-            storage.discard()?;
-
-            eprintln!("standardizer: discarded unchanged transaction storage originating from Git");
-
-            return Ok(false);
-        }
+        directory.protect()?;
+        directory.verify_recovery()?;
 
         let host = GitTransactionHost::new(self.repository, |root, files| {
             Biome::validate(root, files, None)
         });
-        let corrected = Transaction::recover(self.repository.root(), &host)?;
+        let store = StandardizerDirectory::transaction_store(self.repository.root());
+        let corrected = Transaction::recover(store, &host)?;
 
         Ok(corrected && !host.rejected() && !host.diverged())
     }

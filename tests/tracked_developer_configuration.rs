@@ -110,12 +110,9 @@ fn developer_protects_tracked_personal_configuration() -> Result<(), Box<dyn Err
             );
         }
 
-        assert_eq!(
+        assert!(
             exclusions_after
-                .lines()
-                .filter(|line| *line == "/.standardizer/dev.json")
-                .count(),
-            1
+                .ends_with("!/.standardizer/\n/.standardizer/*\n!/.standardizer/team.json\n")
         );
 
         // A second execution must not duplicate the exclusion.

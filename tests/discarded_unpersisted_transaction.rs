@@ -10,7 +10,9 @@ fn discarded_unpersisted_transaction() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args(["untracked", "--crate", ".", "2018"])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -117,7 +119,6 @@ fn discarded_unpersisted_transaction() -> Result<(), Box<dyn Error>> {
 
             fs::create_dir_all(&transactions)?;
             fs::create_dir_all(&entry)?;
-            fs::write(transactions.join(".gitignore"), "*\n")?;
             fs::write(entry.join("path"), "Cargo.toml")?;
             fs::write(transactions.join(marker), "")?;
 

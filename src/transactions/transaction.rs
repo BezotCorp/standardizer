@@ -15,20 +15,10 @@ pub(crate) struct Transaction {
 impl Transaction {
     /// Starts the preparation in memory. The caller holds the correction lock
     /// and has recovered any interrupted transaction.
-    pub(crate) fn begin(root: &Path) -> Result<Self, Box<dyn Error>> {
-        let transaction = Self::open(root);
+    pub(crate) fn begin(store: TransactionStore) -> Result<Self, Box<dyn Error>> {
+        store.advance(TransactionPhase::PreparingInMemory)?;
 
-        transaction
-            .store
-            .advance(TransactionPhase::PreparingInMemory)?;
-
-        Ok(transaction)
-    }
-
-    fn open(root: &Path) -> Self {
-        Self {
-            store: TransactionStore::new(root),
-        }
+        Ok(Self { store })
     }
 
     /// Ends a transaction that modified nothing.
@@ -49,7 +39,12 @@ impl Transaction {
             return Ok(Vec::new());
         }
 
-        TransactionStore::validate_changes(&changes)?;
+        self.store.validate_changes(&changes)?;
+
+        for change in &changes {
+            host.validate(change.path(), change.versioning())
+                .map_err(|error| Self::invalid(change.path(), error))?;
+        }
 
         let entries = self.persist(changes)?;
 
@@ -59,8 +54,15 @@ impl Transaction {
     /// The single recovery of an interrupted transaction, used by `resume` and
     /// by `fix`. The caller holds the correction lock. Returns whether every
     /// file could be written.
-    pub(crate) fn recover(root: &Path, host: &dyn TransactionHost) -> Result<bool, Box<dyn Error>> {
-        Self::open(root).resume(host)
+    pub(crate) fn recover(
+        store: TransactionStore,
+        host: &dyn TransactionHost,
+    ) -> Result<bool, Box<dyn Error>> {
+        Self { store }.resume(host)
+    }
+
+    fn invalid(path: &Path, error: Box<dyn Error>) -> Box<dyn Error> {
+        format!("invalid transaction entry for {}: {error}", path.display()).into()
     }
 
     fn resume(&self, host: &dyn TransactionHost) -> Result<bool, Box<dyn Error>> {
@@ -91,8 +93,6 @@ impl Transaction {
         let mut corrected = true;
 
         if phase.is_versioned() {
-            store.require_reprojection()?;
-
             if phase.is_completed() {
                 store.clean()?;
             } else {
@@ -128,7 +128,10 @@ impl Transaction {
         entries: &[TransactionEntry],
         phase: TransactionPhase,
     ) -> Result<Vec<Publication>, Box<dyn Error>> {
-        host.validate_entries(entries)?;
+        for entry in entries {
+            host.validate(entry.path(), entry.versioning())
+                .map_err(|error| Self::invalid(entry.path(), error))?;
+        }
 
         let publications = self.publish(host, entries, phase)?;
 

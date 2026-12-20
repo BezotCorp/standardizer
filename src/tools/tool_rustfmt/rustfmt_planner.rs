@@ -1,5 +1,4 @@
 use crate::{
-    configuration::RustProperties,
     native_correction::NativeCorrection,
     project_files::RepositoryPath,
     rust_projects::{RustResolution, TomlProperty},
@@ -25,7 +24,10 @@ impl RustfmtPlanner {
         for (path, content) in files {
             let directory = path.parent().unwrap_or(Path::new(""));
 
-            let Some(desired) = resolution.directory_property(directory, RustProperties::edition)
+            let Some(desired) = resolution
+                .directory_convention(directory)
+                .edition()
+                .map(|edition| edition.map(|edition| edition.as_str().to_owned()))
             else {
                 continue;
             };
@@ -38,9 +40,7 @@ impl RustfmtPlanner {
                 continue;
             }
 
-            if desired.authority().is_team() {
-                administered.insert(path.clone());
-            }
+            administered.insert(path.clone());
 
             if TomlProperty::string(&document, &["edition"]) == Some(desired.value().as_str()) {
                 continue;

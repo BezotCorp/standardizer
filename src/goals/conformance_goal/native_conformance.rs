@@ -46,7 +46,8 @@ impl<'a> NativeConformance<'a> {
     }
 
     /// The corrections, followed by the administered files that already conform
-    /// but differ from the index.
+    /// but differ from the index. Every correction applies a team convention,
+    /// so each file is staged as a whole.
     pub(crate) fn project(&self) -> Result<Vec<PlannedChange>, Box<dyn Error>> {
         let versioned: BTreeMap<&Path, &ProjectFile> =
             self.files.iter().map(|file| (file.path(), file)).collect();
@@ -62,27 +63,17 @@ impl<'a> NativeConformance<'a> {
             Self::explain(correction);
 
             let path = correction.path();
-            let request = if pending.remove(path) {
-                StagingRequest::Administered(self.repository.index_entry(path)?)
-            } else {
-                StagingRequest::native(versioned.get(path).and_then(|file| file.git_index_entry()))
-            };
 
-            if request.is_never() {
-                eprintln!(
-                    "standardizer: {} will be left unstaged",
-                    RepositoryPath::display(path)
-                );
-            }
-
-            changes.push(PlannedChange::new(
-                path.to_path_buf(),
-                correction
-                    .original()
-                    .map(|content| content.as_bytes().to_vec()),
-                Some(correction.corrected().as_bytes().to_vec()),
-                StagingInstruction::new(request).encode(),
-            ));
+            pending.remove(path);
+            changes.push(
+                self.administered_change(
+                    path,
+                    correction
+                        .original()
+                        .map(|content| content.as_bytes().to_vec()),
+                    Some(correction.corrected().as_bytes().to_vec()),
+                )?,
+            );
         }
 
         for path in pending {

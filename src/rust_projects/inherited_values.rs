@@ -8,7 +8,7 @@ use toml_edit::{Array, DocumentMut, InlineTable, Item, TableLike, Value};
 use crate::{
     configuration::Resolved,
     project_files::RepositoryPath,
-    rust_projects::{CargoManifest, CargoTopology, TomlProperty},
+    rust_projects::{CargoManifest, CargoTopology, RustCompatibility, RustEdition, TomlProperty},
 };
 
 /// Writes into a package leaving its workspace the values it inherited from it,
@@ -94,22 +94,15 @@ impl InheritedValues {
                 }
             };
 
-            match edition {
-                "2015" | "2018" => "1",
-                "2021" => "2",
-                "2024" => "3",
-                _ => {
-                    return Err(
-                        format!("cannot determine the resolver for edition {edition}").into(),
-                    );
-                }
-            }
+            RustEdition::parse(edition)
+                .map(RustCompatibility::resolver)
+                .ok_or_else(|| format!("cannot determine the resolver for edition {edition}"))?
         } else {
             // A virtual workspace without an explicit resolver uses 1.
             "1"
         };
 
-        if !matches!(resolver, "1" | "2" | "3") {
+        if RustCompatibility::resolver_requirement(resolver).is_none() {
             return Err(format!("unsupported source workspace resolver {resolver}").into());
         }
 
@@ -371,8 +364,8 @@ impl InheritedValues {
                 value = Value::from(Self::rebase(path, up, &entry)?);
             }
 
-            value.decor_mut().set_prefix(" ");
-            value.decor_mut().set_suffix("");
+            let original = package.get(&key).ok_or_else(|| Self::missing(&entry))?;
+            Self::preserve_decoration(&mut value, original);
             package.insert(&key, Item::Value(value));
 
             if let Some(mut key) = package.key_mut(&key) {
@@ -383,6 +376,23 @@ impl InheritedValues {
         }
 
         Ok(())
+    }
+
+    /// A dotted inheritance stores its trailing comment on the workspace
+    /// value, whereas an inline table stores it on the outer value.
+    fn preserve_decoration(value: &mut Value, original: &Item) {
+        if let Some(original) = original.as_value() {
+            *value.decor_mut() = original.decor().clone();
+        } else {
+            value.decor_mut().set_prefix(" ");
+            value.decor_mut().set_suffix("");
+
+            if let Some(original) = original.get("workspace").and_then(Item::as_value)
+                && let Some(suffix) = original.decor().suffix()
+            {
+                value.decor_mut().set_suffix(suffix.clone());
+            }
+        }
     }
 
     fn lints(
@@ -436,7 +446,9 @@ impl InheritedValues {
                 let shared = TomlProperty::item(workspace, &["workspace", "dependencies", &name])
                     .ok_or_else(|| Self::missing(&entry))?;
                 let member = table.get(&name).ok_or_else(|| Self::missing(&entry))?;
-                let merged = Self::merge(shared, member, up, &entry)?;
+                let mut merged = Self::merge(shared, member, up, &entry)?;
+
+                Self::preserve_decoration(&mut merged, member);
 
                 table.insert(&name, Item::Value(merged));
 

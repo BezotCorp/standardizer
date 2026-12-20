@@ -10,7 +10,20 @@ fn native_rust_edition() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--crate",
+            ".",
+            "2024",
+            "--crate",
+            "old",
+            "2021",
+            "--crate",
+            "new",
+            "2024",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -76,10 +89,6 @@ fn native_rust_edition() -> Result<(), Box<dyn Error>> {
             ("new/src/lib.rs", "pub fn new() {}\n"),
         ] {
             let path = root.join(path);
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
             fs::write(path, content)?;
         }
