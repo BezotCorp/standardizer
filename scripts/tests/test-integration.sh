@@ -10,4 +10,17 @@ if ! command -v standardizer-prepare-test-repository >/dev/null 2>&1; then
   exit 1
 fi
 
-exec cargo test --locked --no-fail-fast "$@"
+while IFS= read -r variable; do
+  unset "$variable"
+done < <(compgen -e GIT_ || true)
+
+temporary=$(mktemp -d)
+trap 'rm -rf "$temporary"' EXIT
+
+touch "$temporary/gitconfig"
+
+export GIT_CONFIG_NOSYSTEM=1
+export GIT_CONFIG_GLOBAL="$temporary/gitconfig"
+export LC_ALL=C
+
+cargo test --locked --no-fail-fast "$@"

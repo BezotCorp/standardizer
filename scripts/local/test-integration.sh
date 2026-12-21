@@ -103,14 +103,4 @@ fi
 
 printf 'Verified preparer: %s %s\n' "$preparer" "$version"
 
-while IFS= read -r variable; do
-    unset "$variable"
-done < <(compgen -e GIT_ || true)
-
-touch "$temporary/gitconfig"
-
-export GIT_CONFIG_NOSYSTEM=1
-export GIT_CONFIG_GLOBAL="$temporary/gitconfig"
-export LC_ALL=C
-
-cargo test --locked --no-fail-fast "$@"
+bash scripts/tests/test-integration.sh "$@"
