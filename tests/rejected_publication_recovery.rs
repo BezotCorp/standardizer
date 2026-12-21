@@ -1,6 +1,6 @@
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
-use crate::simulators;
+use sha2::{Digest, Sha256};
 
 #[test]
 fn rejected_publication_recovery() -> Result<(), Box<dyn Error>> {
@@ -49,26 +49,45 @@ fn rejected_publication_recovery() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        let local = root.join("node_modules/.bin");
-
-        fs::create_dir_all(&local)?;
-
-        simulators::compile(
-            include_str!("simulators/biome_rejection.rs"),
-            &root.join(".git/simulations"),
-            &local.join(format!("biome{}", env::consts::EXE_SUFFIX)),
-        )?;
-
         let original = b"{\"value\":1}\n";
-        let expected = b"{\"value\": 1}\n";
+        let expected = b"{ \"value\": 1 }\n";
+        let configuration = root.join("biome.json");
 
+        fs::write(&configuration, r#"{"json":{"formatter":{"expand":"always"}}}"#)?;
         fs::write(root.join("scenario.json"), original)?;
-
         git(&["add", "--all"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;
 
+        let head = git(&["rev-parse", "HEAD"])?;
+        let index = git(&["ls-files", "--stage"])?;
+        let observed = String::from_utf8(git(&["ls-files", "--stage", "--", "scenario.json"])?)?;
+        let mut observed = observed.split_whitespace();
+        let mode = observed.next().ok_or("missing Git mode")?;
+        let object = observed.next().ok_or("missing Git object")?;
+
+        // Start from a persisted, already published correction. The current
+        // real Biome configuration rejects its single-line representation.
+        let transactions = root.join(".standardizer/transactions");
+        let entry = root.join(".standardizer/prepared/000000");
+        fs::create_dir_all(&transactions)?;
+        fs::create_dir_all(&entry)?;
+        fs::write(transactions.join("entry_count"), "1")?;
+        fs::write(transactions.join("updating_versioning"), "")?;
+        fs::write(entry.join("path"), "scenario.json")?;
+        fs::write(entry.join("before.sha256"), format!("{:x}", Sha256::digest(original)))?;
+        fs::write(entry.join("after.sha256"), format!("{:x}", Sha256::digest(expected)))?;
+        fs::write(entry.join("versioning"), format!("validate formatted {mode} {object}"))?;
+
+        let mut patch = Vec::new();
+        for number in [0, original.len(), expected.len()] {
+            patch.extend_from_slice(&u64::try_from(number)?.to_le_bytes());
+        }
+        patch.extend_from_slice(expected);
+        fs::write(entry.join("patch"), &patch)?;
+        fs::write(root.join("scenario.json"), expected)?;
+
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
-            .arg("fix")
+            .arg("resume")
             .output()?;
 
         assert!(
@@ -77,16 +96,16 @@ fn rejected_publication_recovery() -> Result<(), Box<dyn Error>> {
             String::from_utf8_lossy(&output.stderr)
         );
 
-        assert!(root.join(".git/scenario-projected").is_file());
-
-        assert!(
-            root.join(".git/scenario-validation-rejected").is_file(),
-            "The projected correction did not reach validation"
-        );
-
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("published corrections require validation"), "{stderr}");
+        assert!(transactions.join("updating_versioning").is_file());
+        assert_eq!(fs::read(entry.join("patch"))?, patch);
+        assert_eq!(fs::read(root.join("scenario.json"))?, expected);
+        assert_eq!(git(&["ls-files", "--stage"])?, index);
         assert_eq!(git(&["show", ":scenario.json"])?, original);
 
-        fs::write(root.join(".git/scenario-validation-allowed"), "")?;
+        // Make the already published bytes conform without modifying them.
+        fs::write(&configuration, r#"{"json":{"formatter":{"expand":"never"}}}"#)?;
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
             .arg("resume")
@@ -105,6 +124,9 @@ fn rejected_publication_recovery() -> Result<(), Box<dyn Error>> {
         assert!(!root.join(".standardizer/prepared").exists());
         assert_eq!(fs::read(root.join("scenario.json"))?, expected);
         assert_eq!(git(&["show", ":scenario.json"])?, expected);
+
+        assert_eq!(git(&["rev-parse", "HEAD"])?, head);
+        assert_eq!(git(&["show", ":biome.json"])?, br#"{"json":{"formatter":{"expand":"always"}}}"#);
 
         Ok(())
     });
