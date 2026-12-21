@@ -3,16 +3,20 @@
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
 #[test]
-fn formatter_path_fallback() -> Result<(), Box<dyn Error>> {
+fn backslash_workspace_path() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            preparation.env_remove(key);
-        }
-    }
-
-    let preparation = preparation.arg("tracked").output()?;
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--crate",
+            ".",
+            "2024",
+            "--crate",
+            "workspace-native/engine",
+            "2021",
+        ])
+        .output()?;
 
     assert!(
         preparation.status.success(),
@@ -40,16 +44,6 @@ fn formatter_path_fallback() -> Result<(), Box<dyn Error>> {
             let mut command = Command::new(executable);
             command.current_dir(&root);
 
-            for (key, _) in env::vars_os() {
-                if key.to_string_lossy().starts_with("GIT_") {
-                    command.env_remove(key);
-                }
-            }
-
-            command.env("GIT_CONFIG_NOSYSTEM", "1");
-            command.env("GIT_CONFIG_GLOBAL", root.join(".git/test-global-config"));
-            command.env("LC_ALL", "C");
-
             command
         };
 
@@ -65,40 +59,52 @@ fn formatter_path_fallback() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        use std::os::unix::fs::PermissionsExt;
+        let workspace = root.join("workspace\\native");
 
+        let member = workspace.join("engine");
+
+        fs::rename(root.join("workspace-native"), &workspace)?;
+
+        fs::write(
+            workspace.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"*\"]\n",
+        )?;
+
+        fs::write(
+            member.join("Cargo.toml"),
+            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )?;
+
+        git(&["add", "--all"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;
 
-        let path = env::var_os("PATH").ok_or("Missing PATH")?;
+        fs::create_dir_all(root.join(".standardizer"))?;
 
-        let first = root.join(".git/first-path");
-
-        fs::create_dir_all(&first)?;
-
-        let incompatible = first.join("rustfmt");
-
-        fs::write(&incompatible, "#!/bin/sh\nexit 1\n")?;
-
-        fs::set_permissions(&incompatible, fs::Permissions::from_mode(0o755))?;
-
-        let mut paths = vec![first];
-        paths.extend(env::split_paths(&path));
+        fs::write(
+            root.join(".standardizer/team.json"),
+            r#"{"rust":{"edition":"2024"}}"#,
+        )?;
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
-            .env("PATH", env::join_paths(paths)?)
             .arg("fix")
             .output()?;
 
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert!(output.status.success(), "{stderr}");
+
+        let corrected = fs::read_to_string(member.join("Cargo.toml"))?;
+
         assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+            corrected.contains("edition.workspace = true"),
+            "{corrected}"
         );
 
-        let expected = b"fn main() {\n    println!(\"hello\");\n}\n";
+        assert!(fs::read_to_string(workspace.join("Cargo.toml"))?.contains("[workspace.package]"));
 
-        assert_eq!(fs::read(root.join("example.rs"))?, expected);
-        assert_eq!(git(&["show", ":example.rs"])?, expected);
+        assert!(!root.join("workspace/native").exists());
+
+        assert!(git(&["diff", "--name-only"])?.is_empty());
 
         Ok(())
     });

@@ -3,14 +3,8 @@
 use std::{env, error::Error, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 
 #[test]
-fn interrupted_versioning() -> Result<(), Box<dyn Error>> {
+fn concurrent_manifest_write() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
-
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            preparation.env_remove(key);
-        }
-    }
 
     let preparation = preparation
         .args(["untracked", "--crate", ".", "2018"])
@@ -42,16 +36,6 @@ fn interrupted_versioning() -> Result<(), Box<dyn Error>> {
             let mut command = Command::new(executable);
             command.current_dir(&root);
 
-            for (key, _) in env::vars_os() {
-                if key.to_string_lossy().starts_with("GIT_") {
-                    command.env_remove(key);
-                }
-            }
-
-            command.env("GIT_CONFIG_NOSYSTEM", "1");
-            command.env("GIT_CONFIG_GLOBAL", root.join(".git/test-global-config"));
-            command.env("LC_ALL", "C");
-
             command
         };
 
@@ -82,20 +66,24 @@ fn interrupted_versioning() -> Result<(), Box<dyn Error>> {
         )?;
 
         let path = env::var_os("PATH").ok_or("Missing PATH")?;
+
         let git_binary = env::split_paths(&path)
             .map(|directory| directory.join("git"))
             .find(|candidate| candidate.is_file())
             .ok_or("Git executable not found")?;
+
         let wrappers = root.join(".git/wrappers");
         let wrapper = wrappers.join("git");
 
         fs::create_dir(&wrappers)?;
-        // Kills Standardizer as it starts staging, once.
+
+        // Standardizer hashes files after planning its corrections and before
+        // writing them.
         fs::write(
             &wrapper,
             format!(
-                "#!/bin/sh\nif [ \"$1\" = add ] && mkdir .git/intervened 2>/dev/null; then\n\
-                 kill -9 $PPID\nexit 1\nfi\nexec '{}' \"$@\"\n",
+                "#!/bin/sh\nif [ \"$1\" = hash-object ] && mkdir .git/intervened 2>/dev/null; then\n\
+                 echo '# developer' >> Cargo.toml\nfi\nexec '{}' \"$@\"\n",
                 git_binary.display()
             ),
         )?;
@@ -104,56 +92,23 @@ fn interrupted_versioning() -> Result<(), Box<dyn Error>> {
         let mut directories = vec![wrappers];
         directories.extend(env::split_paths(&path));
 
-        let index = git(&["ls-files", "--stage"])?;
-        let interrupted = command(env!("CARGO_BIN_EXE_standardizer"))
+        let output = command(env!("CARGO_BIN_EXE_standardizer"))
             .env("PATH", env::join_paths(directories)?)
             .arg("fix")
             .output()?;
-        let transactions = root.join(".standardizer/transactions");
 
-        assert!(!interrupted.status.success());
-        assert!(transactions.join("updating_versioning").is_file());
-        assert_eq!(git(&["ls-files", "--stage"])?, index);
-
-        let check = command(env!("CARGO_BIN_EXE_standardizer"))
-            .arg("check")
-            .output()?;
-        let stderr = String::from_utf8_lossy(&check.stderr);
-
-        assert!(check.status.success(), "{stderr}");
-        assert!(
-            transactions.join("updating_versioning").is_file(),
-            "check must not recover"
-        );
-
-        let output = command(env!("CARGO_BIN_EXE_standardizer"))
-            .arg("fix")
-            .output()?;
+        assert!(root.join(".git/intervened").is_dir());
         let stderr = String::from_utf8_lossy(&output.stderr);
 
         assert!(output.status.success(), "{stderr}");
-        assert!(
-            stderr.contains("recovering the interrupted transaction"),
-            "{stderr}"
-        );
+        assert!(stderr.contains("modified concurrently"), "{stderr}");
         assert_eq!(
             fs::read_to_string(root.join("Cargo.toml"))?,
-            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n"
+            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n# developer\n"
         );
         assert_eq!(
             String::from_utf8(git(&["show", ":Cargo.toml"])?)?,
             fs::read_to_string(root.join("Cargo.toml"))?
-        );
-        assert!(!root.join(".standardizer/transactions").exists());
-        assert!(
-            git(&[
-                "status",
-                "--porcelain=v1",
-                "--untracked-files=all",
-                "--",
-                ".standardizer/transactions"
-            ])?
-            .is_empty()
         );
         Ok(())
     });

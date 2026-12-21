@@ -3,17 +3,21 @@
 use std::{env, error::Error, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 
 #[test]
-fn concurrent_native_creation() -> Result<(), Box<dyn Error>> {
+fn replaced_rust_directory() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            preparation.env_remove(key);
-        }
-    }
-
     let preparation = preparation
-        .args(["untracked", "--crate", ".", "2018"])
+        .args([
+            "untracked",
+            "--workspace",
+            "2021",
+            "--crate",
+            "crates/engine",
+            "2021",
+            "--crate",
+            "crates/parser",
+            "2021",
+        ])
         .output()?;
 
     assert!(
@@ -42,16 +46,6 @@ fn concurrent_native_creation() -> Result<(), Box<dyn Error>> {
             let mut command = Command::new(executable);
             command.current_dir(&root);
 
-            for (key, _) in env::vars_os() {
-                if key.to_string_lossy().starts_with("GIT_") {
-                    command.env_remove(key);
-                }
-            }
-
-            command.env("GIT_CONFIG_NOSYSTEM", "1");
-            command.env("GIT_CONFIG_GLOBAL", root.join(".git/test-global-config"));
-            command.env("LC_ALL", "C");
-
             command
         };
 
@@ -67,10 +61,21 @@ fn concurrent_native_creation() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2018\"\n\n[workspace]\n",
-        )?;
+        for (path, content) in [
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+            (
+                "crates/engine/Cargo.toml",
+                "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                "crates/parser/Cargo.toml",
+                "[package]\nname = \"parser\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+        ] {
+            let path = root.join(path);
+
+            fs::write(path, content)?;
+        }
 
         git(&["add", "--all"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;
@@ -78,7 +83,7 @@ fn concurrent_native_creation() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"version":"stable"}}"#,
+            r#"{"rust":{"edition":"2024"}}"#,
         )?;
 
         let path = env::var_os("PATH").ok_or("Missing PATH")?;
@@ -92,14 +97,11 @@ fn concurrent_native_creation() -> Result<(), Box<dyn Error>> {
         let wrapper = wrappers.join("git");
 
         fs::create_dir(&wrappers)?;
-
-        // Standardizer hashes files after planning its corrections and before
-        // writing them.
         fs::write(
             &wrapper,
             format!(
                 "#!/bin/sh\nif [ \"$1\" = hash-object ] && mkdir .git/intervened 2>/dev/null; then\n\
-                 echo '# developer' > rust-toolchain.toml\nfi\nexec '{}' \"$@\"\n",
+                 mv crates/engine .git/outside && ln -s ../.git/outside crates/engine\nfi\nexec '{}' \"$@\"\n",
                 git_binary.display()
             ),
         )?;
@@ -112,20 +114,26 @@ fn concurrent_native_creation() -> Result<(), Box<dyn Error>> {
             .env("PATH", env::join_paths(directories)?)
             .arg("fix")
             .output()?;
-
-        assert!(root.join(".git/intervened").is_dir());
         let stderr = String::from_utf8_lossy(&output.stderr);
 
-        assert!(output.status.success(), "{stderr}");
-        assert!(stderr.contains("modified concurrently"), "{stderr}");
-        assert_eq!(
-            fs::read_to_string(root.join("rust-toolchain.toml"))?,
-            "[toolchain]\nchannel = \"stable\"\n# developer\n"
+        assert!(root.join(".git/intervened").is_dir());
+        assert!(!output.status.success(), "{stderr}");
+
+        assert!(
+            stderr.contains("its directory changed or leaves the repository"),
+            "{stderr}"
         );
         assert_eq!(
-            String::from_utf8(git(&["show", ":rust-toolchain.toml"])?)?,
-            fs::read_to_string(root.join("rust-toolchain.toml"))?
+            fs::read_to_string(root.join(".git/outside/Cargo.toml"))?,
+            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
         );
+        assert_eq!(fs::read_dir(root.join(".git/outside"))?.count(), 2);
+        for path in ["Cargo.toml", "crates/parser/Cargo.toml"] {
+            assert_eq!(
+                String::from_utf8(git(&["show", &format!(":{path}")])?)?,
+                fs::read_to_string(root.join(path))?
+            );
+        }
         Ok(())
     });
 

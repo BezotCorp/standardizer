@@ -11,12 +11,6 @@ use std::{
 fn simultaneous_check_and_fix() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            preparation.env_remove(key);
-        }
-    }
-
     let preparation = preparation.arg("tracked").output()?;
 
     assert!(
@@ -44,16 +38,6 @@ fn simultaneous_check_and_fix() -> Result<(), Box<dyn Error>> {
         let command = |executable: &str| {
             let mut command = Command::new(executable);
             command.current_dir(&root);
-
-            for (key, _) in env::vars_os() {
-                if key.to_string_lossy().starts_with("GIT_") {
-                    command.env_remove(key);
-                }
-            }
-
-            command.env("GIT_CONFIG_NOSYSTEM", "1");
-            command.env("GIT_CONFIG_GLOBAL", root.join(".git/test-global-config"));
-            command.env("LC_ALL", "C");
 
             command
         };

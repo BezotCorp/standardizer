@@ -5,12 +5,6 @@ use std::{env, error::Error, fs, path::PathBuf, process::Command};
 fn resumed_diverged_transaction() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            preparation.env_remove(key);
-        }
-    }
-
     let preparation = preparation
         .args(["untracked", "--crate", ".", "2018"])
         .output()?;
@@ -40,16 +34,6 @@ fn resumed_diverged_transaction() -> Result<(), Box<dyn Error>> {
         let command = |executable: &str| {
             let mut command = Command::new(executable);
             command.current_dir(&root);
-
-            for (key, _) in env::vars_os() {
-                if key.to_string_lossy().starts_with("GIT_") {
-                    command.env_remove(key);
-                }
-            }
-
-            command.env("GIT_CONFIG_NOSYSTEM", "1");
-            command.env("GIT_CONFIG_GLOBAL", root.join(".git/test-global-config"));
-            command.env("LC_ALL", "C");
 
             command
         };

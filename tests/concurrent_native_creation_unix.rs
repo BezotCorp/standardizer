@@ -3,14 +3,8 @@
 use std::{env, error::Error, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 
 #[test]
-fn concurrent_manifest_write() -> Result<(), Box<dyn Error>> {
+fn concurrent_native_creation() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
-
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            preparation.env_remove(key);
-        }
-    }
 
     let preparation = preparation
         .args(["untracked", "--crate", ".", "2018"])
@@ -42,16 +36,6 @@ fn concurrent_manifest_write() -> Result<(), Box<dyn Error>> {
             let mut command = Command::new(executable);
             command.current_dir(&root);
 
-            for (key, _) in env::vars_os() {
-                if key.to_string_lossy().starts_with("GIT_") {
-                    command.env_remove(key);
-                }
-            }
-
-            command.env("GIT_CONFIG_NOSYSTEM", "1");
-            command.env("GIT_CONFIG_GLOBAL", root.join(".git/test-global-config"));
-            command.env("LC_ALL", "C");
-
             command
         };
 
@@ -78,7 +62,7 @@ fn concurrent_manifest_write() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(root.join(".standardizer"))?;
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"edition":"2024"}}"#,
+            r#"{"rust":{"version":"stable"}}"#,
         )?;
 
         let path = env::var_os("PATH").ok_or("Missing PATH")?;
@@ -99,7 +83,7 @@ fn concurrent_manifest_write() -> Result<(), Box<dyn Error>> {
             &wrapper,
             format!(
                 "#!/bin/sh\nif [ \"$1\" = hash-object ] && mkdir .git/intervened 2>/dev/null; then\n\
-                 echo '# developer' >> Cargo.toml\nfi\nexec '{}' \"$@\"\n",
+                 echo '# developer' > rust-toolchain.toml\nfi\nexec '{}' \"$@\"\n",
                 git_binary.display()
             ),
         )?;
@@ -119,12 +103,12 @@ fn concurrent_manifest_write() -> Result<(), Box<dyn Error>> {
         assert!(output.status.success(), "{stderr}");
         assert!(stderr.contains("modified concurrently"), "{stderr}");
         assert_eq!(
-            fs::read_to_string(root.join("Cargo.toml"))?,
-            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n# developer\n"
+            fs::read_to_string(root.join("rust-toolchain.toml"))?,
+            "[toolchain]\nchannel = \"stable\"\n# developer\n"
         );
         assert_eq!(
-            String::from_utf8(git(&["show", ":Cargo.toml"])?)?,
-            fs::read_to_string(root.join("Cargo.toml"))?
+            String::from_utf8(git(&["show", ":rust-toolchain.toml"])?)?,
+            fs::read_to_string(root.join("rust-toolchain.toml"))?
         );
         Ok(())
     });

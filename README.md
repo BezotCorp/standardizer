@@ -560,13 +560,13 @@ After cloning the repository, initialize the development environment:
 ./scripts/local/bootstrap.sh
 ```
 
-The bootstrap script checks development prerequisites, installs Standardizer if necessary, prepares the test repository tool and activates the Git hooks.
+The bootstrap script checks development prerequisites, installs Standardizer if necessary and activates the Git hooks.
 
 The script can be run again safely.
 
 The pre-commit hook runs Standardizer to check and fix conformance.
 
-The pre-push hook runs the test suite in the native development environment.
+The CI runs the complete test suite across all supported platforms. Local pushes do not run tests automatically. To run tests locally, install version 1.1.0 of [`standardizer-prepare-test-repository`](https://github.com/BezotCorp/standardizer-prepare-test-repository/releases/tag/1.1.0) before running the test script. The test script never installs or updates dependencies.
 
 ## Building
 

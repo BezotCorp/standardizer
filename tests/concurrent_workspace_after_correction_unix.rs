@@ -3,14 +3,8 @@
 use std::{env, error::Error, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 
 #[test]
-fn failed_rust_group_member() -> Result<(), Box<dyn Error>> {
+fn concurrent_workspace_after_correction() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
-
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            preparation.env_remove(key);
-        }
-    }
 
     let preparation = preparation
         .args([
@@ -52,16 +46,6 @@ fn failed_rust_group_member() -> Result<(), Box<dyn Error>> {
             let mut command = Command::new(executable);
             command.current_dir(&root);
 
-            for (key, _) in env::vars_os() {
-                if key.to_string_lossy().starts_with("GIT_") {
-                    command.env_remove(key);
-                }
-            }
-
-            command.env("GIT_CONFIG_NOSYSTEM", "1");
-            command.env("GIT_CONFIG_GLOBAL", root.join(".git/test-global-config"));
-            command.env("LC_ALL", "C");
-
             command
         };
 
@@ -102,41 +86,58 @@ fn failed_rust_group_member() -> Result<(), Box<dyn Error>> {
             r#"{"rust":{"edition":"2024"}}"#,
         )?;
 
-        fs::set_permissions(
-            root.join("crates/parser/Cargo.toml"),
-            fs::Permissions::from_mode(0o444),
+        let path = env::var_os("PATH").ok_or("Missing PATH")?;
+
+        let git_binary = env::split_paths(&path)
+            .map(|directory| directory.join("git"))
+            .find(|candidate| candidate.is_file())
+            .ok_or("Git executable not found")?;
+
+        let wrappers = root.join(".git/wrappers");
+        let wrapper = wrappers.join("git");
+
+        fs::create_dir(&wrappers)?;
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = hash-object ] && [ -e .standardizer/transactions/updating_versioning ] && mkdir .git/intervened 2>/dev/null; then\n\
+                 echo '# developer' >> Cargo.toml\nfi\nexec '{}' \"$@\"\n",
+                git_binary.display()
+            ),
         )?;
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))?;
+
+        let mut directories = vec![wrappers];
+        directories.extend(env::split_paths(&path));
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
+            .env("PATH", env::join_paths(directories)?)
             .arg("fix")
             .output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
 
-        assert!(
-            !output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert!(root.join(".git/intervened").is_dir());
+        assert!(output.status.success(), "{stderr}");
         assert!(fs::read_to_string(root.join("Cargo.toml"))?.contains("[workspace.package]"));
         assert!(
             fs::read_to_string(root.join("crates/engine/Cargo.toml"))?
                 .contains("edition.workspace = true")
         );
-        assert_eq!(
-            fs::read_to_string(root.join("crates/parser/Cargo.toml"))?,
-            "[package]\nname = \"parser\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+        assert!(
+            fs::read_to_string(root.join("crates/parser/Cargo.toml"))?
+                .contains("edition.workspace = true")
         );
-        for path in ["Cargo.toml", "crates/engine/Cargo.toml"] {
+        assert!(fs::read_to_string(root.join("Cargo.toml"))?.contains("# developer"));
+        for path in ["crates/engine/Cargo.toml", "crates/parser/Cargo.toml"] {
             assert_eq!(
                 String::from_utf8(git(&["show", &format!(":{path}")])?)?,
                 fs::read_to_string(root.join(path))?
             );
         }
-        assert!(
-            String::from_utf8(git(&["show", ":crates/parser/Cargo.toml"])?)?
-                .contains("edition = \"2021\"")
+        assert_eq!(
+            String::from_utf8(git(&["show", ":Cargo.toml"])?)?,
+            fs::read_to_string(root.join("Cargo.toml"))?
         );
-
-        assert_eq!(fs::read_dir(root.join("crates/parser"))?.count(), 2);
         Ok(())
     });
 

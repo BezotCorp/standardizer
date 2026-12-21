@@ -3,23 +3,16 @@
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
 #[test]
-fn backslash_workspace_path() -> Result<(), Box<dyn Error>> {
+fn non_unicode_workspace_member() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
-
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            preparation.env_remove(key);
-        }
-    }
 
     let preparation = preparation
         .args([
             "untracked",
+            "--workspace",
+            "2021",
             "--crate",
-            ".",
-            "2024",
-            "--crate",
-            "workspace-native/engine",
+            "member-native",
             "2021",
         ])
         .output()?;
@@ -50,16 +43,6 @@ fn backslash_workspace_path() -> Result<(), Box<dyn Error>> {
             let mut command = Command::new(executable);
             command.current_dir(&root);
 
-            for (key, _) in env::vars_os() {
-                if key.to_string_lossy().starts_with("GIT_") {
-                    command.env_remove(key);
-                }
-            }
-
-            command.env("GIT_CONFIG_NOSYSTEM", "1");
-            command.env("GIT_CONFIG_GLOBAL", root.join(".git/test-global-config"));
-            command.env("LC_ALL", "C");
-
             command
         };
 
@@ -75,19 +58,21 @@ fn backslash_workspace_path() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        let workspace = root.join("workspace\\native");
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
-        let member = workspace.join("engine");
+        let directory = root.join(OsString::from_vec(b"member-\xff".to_vec()));
 
-        fs::rename(root.join("workspace-native"), &workspace)?;
+        fs::rename(root.join("member-native"), &directory)?;
 
         fs::write(
-            workspace.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"*\"]\n",
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"member-*\"]\n",
         )?;
 
+        let manifest = directory.join("Cargo.toml");
+
         fs::write(
-            member.join("Cargo.toml"),
+            &manifest,
             "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
         )?;
 
@@ -101,6 +86,23 @@ fn backslash_workspace_path() -> Result<(), Box<dyn Error>> {
             r#"{"rust":{"edition":"2024"}}"#,
         )?;
 
+        // Biome cannot traverse non-UTF-8 directory names.
+        // This scenario exercises Cargo topology, not Biome traversal.
+        git(&[
+            "rm",
+            "--",
+            "example.css",
+            "example.gql",
+            "example.graphql",
+            "example.js",
+            "example.json",
+            "example.jsonc",
+            "example.jsx",
+            "example.ts",
+            "example.tsx",
+        ])?;
+        git(&["commit", "-m", "Isolate Rust integration scenario"])?;
+
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
             .arg("fix")
             .output()?;
@@ -109,16 +111,16 @@ fn backslash_workspace_path() -> Result<(), Box<dyn Error>> {
 
         assert!(output.status.success(), "{stderr}");
 
-        let corrected = fs::read_to_string(member.join("Cargo.toml"))?;
+        let corrected = fs::read_to_string(&manifest)?;
 
         assert!(
             corrected.contains("edition.workspace = true"),
             "{corrected}"
         );
 
-        assert!(fs::read_to_string(workspace.join("Cargo.toml"))?.contains("[workspace.package]"));
+        assert!(fs::read_to_string(root.join("Cargo.toml"))?.contains("[workspace.package]"));
 
-        assert!(!root.join("workspace/native").exists());
+        assert!(!root.join("member-\u{fffd}").exists());
 
         assert!(git(&["diff", "--name-only"])?.is_empty());
 

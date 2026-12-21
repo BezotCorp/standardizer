@@ -3,22 +3,17 @@
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
 #[test]
-fn non_unicode_workspace_member() -> Result<(), Box<dyn Error>> {
+fn non_unicode_workspace() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
-
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            preparation.env_remove(key);
-        }
-    }
 
     let preparation = preparation
         .args([
             "untracked",
-            "--workspace",
-            "2021",
             "--crate",
-            "member-native",
+            ".",
+            "2024",
+            "--crate",
+            "workspace-native/engine",
             "2021",
         ])
         .output()?;
@@ -49,16 +44,6 @@ fn non_unicode_workspace_member() -> Result<(), Box<dyn Error>> {
             let mut command = Command::new(executable);
             command.current_dir(&root);
 
-            for (key, _) in env::vars_os() {
-                if key.to_string_lossy().starts_with("GIT_") {
-                    command.env_remove(key);
-                }
-            }
-
-            command.env("GIT_CONFIG_NOSYSTEM", "1");
-            command.env("GIT_CONFIG_GLOBAL", root.join(".git/test-global-config"));
-            command.env("LC_ALL", "C");
-
             command
         };
 
@@ -76,19 +61,19 @@ fn non_unicode_workspace_member() -> Result<(), Box<dyn Error>> {
 
         use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
-        let directory = root.join(OsString::from_vec(b"member-\xff".to_vec()));
+        let workspace = root.join(OsString::from_vec(b"workspace-\xff".to_vec()));
 
-        fs::rename(root.join("member-native"), &directory)?;
+        let member = workspace.join("engine");
+
+        fs::rename(root.join("workspace-native"), &workspace)?;
 
         fs::write(
-            root.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"member-*\"]\n",
+            workspace.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"*\"]\n",
         )?;
 
-        let manifest = directory.join("Cargo.toml");
-
         fs::write(
-            &manifest,
+            member.join("Cargo.toml"),
             "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
         )?;
 
@@ -127,16 +112,16 @@ fn non_unicode_workspace_member() -> Result<(), Box<dyn Error>> {
 
         assert!(output.status.success(), "{stderr}");
 
-        let corrected = fs::read_to_string(&manifest)?;
+        let corrected = fs::read_to_string(member.join("Cargo.toml"))?;
 
         assert!(
             corrected.contains("edition.workspace = true"),
             "{corrected}"
         );
 
-        assert!(fs::read_to_string(root.join("Cargo.toml"))?.contains("[workspace.package]"));
+        assert!(fs::read_to_string(workspace.join("Cargo.toml"))?.contains("[workspace.package]"));
 
-        assert!(!root.join("member-\u{fffd}").exists());
+        assert!(!root.join("workspace-\u{fffd}").exists());
 
         assert!(git(&["diff", "--name-only"])?.is_empty());
 

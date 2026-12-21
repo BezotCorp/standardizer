@@ -24,7 +24,7 @@ if ! command -v standardizer >/dev/null 2>&1; then
 fi
 
 if ! rustfmt --version >/dev/null 2>&1; then
-  if standardizer tools --help 2>&1 | grep -q 'rustfmt'; then
+  if grep -q 'rustfmt' <<< "$(standardizer tools --help 2>&1)"; then
     standardizer tools install rustfmt
   elif command -v rustup >/dev/null 2>&1; then
     rustup component add rustfmt
@@ -36,7 +36,6 @@ fi
 
 rustfmt --version >/dev/null
 
-./scripts/tests/test-integration.sh --prepare
 ./.githooks/install
 
 printf 'Development environment ready.\n'
