@@ -74,8 +74,15 @@ fn rejected_publication_recovery() -> Result<(), Box<dyn Error>> {
         fs::write(transactions.join("entry_count"), "1")?;
         fs::write(transactions.join("updating_versioning"), "")?;
         fs::write(entry.join("path"), "scenario.json")?;
-        fs::write(entry.join("before.sha256"), format!("{:x}", Sha256::digest(original)))?;
-        fs::write(entry.join("after.sha256"), format!("{:x}", Sha256::digest(expected)))?;
+        let digest = |content: &[u8]| -> String {
+            Sha256::digest(content)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        };
+
+        fs::write(entry.join("before.sha256"), digest(original))?;
+        fs::write(entry.join("after.sha256"), digest(expected))?;
         fs::write(entry.join("versioning"), format!("validate formatted {mode} {object}"))?;
 
         let mut patch = Vec::new();
