@@ -17,6 +17,8 @@ fn automatic_deletion_policies() -> Result<(), Box<dyn Error>> {
         "deletion-unstaged",
         "deletion-with-modification",
         "deletion-with-untracked",
+        "deletion-with-staged-modification",
+        "deletion-with-staged-addition",
     ] {
         for (team, developer, mixed, isolated) in policies {
             let expected = if scenario == "deletion-unstaged" {
@@ -27,7 +29,14 @@ fn automatic_deletion_policies() -> Result<(), Box<dyn Error>> {
 
             let mut preparation = Command::new("standardizer-prepare-test-repository");
 
-            let preparation = preparation.arg(scenario).output()?;
+            let preparation_scenario = match scenario {
+                "deletion-with-staged-modification" | "deletion-with-staged-addition" => {
+                    "deletion-unstaged"
+                }
+                _ => scenario,
+            };
+
+            let preparation = preparation.arg(preparation_scenario).output()?;
 
             assert!(
                 preparation.status.success(),
@@ -89,6 +98,49 @@ fn automatic_deletion_policies() -> Result<(), Box<dyn Error>> {
                     git(&["add", "--", ".standardizer/team.json"])?;
                 }
 
+                let protected = root.join("protected.txt");
+
+                let protected_status = match scenario {
+                    "deletion-with-staged-modification" => {
+                        fs::write(&protected, "committed content\n")?;
+                        git(&["add", "--", "protected.txt"])?;
+                        git(&["commit", "--only", "-m", "Prepare tracked file", "--", "protected.txt"])?;
+
+                        fs::write(&protected, "staged modification\n")?;
+                        git(&["add", "--", "protected.txt"])?;
+                        fs::remove_file(&protected)?;
+
+                        Some("MD protected.txt\n")
+                    }
+                    "deletion-with-staged-addition" => {
+                        fs::write(&protected, "staged addition\n")?;
+                        git(&["add", "--", "protected.txt"])?;
+                        fs::remove_file(&protected)?;
+
+                        Some("AD protected.txt\n")
+                    }
+                    _ => None,
+                };
+
+                let protected_index_before =
+                    git(&["ls-files", "--stage", "--", "protected.txt"])?;
+
+                let protected_head_before = git(&["ls-tree", "HEAD", "--", "protected.txt"])?;
+
+                let protected_content_before = if let Some(status) = protected_status {
+                    assert!(!protected_index_before.is_empty());
+                    assert!(!protected.exists());
+
+                    assert_eq!(
+                        String::from_utf8(git(&["status", "--porcelain=v1", "--", "protected.txt"])?)?,
+                        status
+                    );
+
+                    Some(git(&["show", ":protected.txt"])?)
+                } else {
+                    None
+                };
+
                 let deleted = root.join("example.rs");
                 let preserved = root.join("other.rs");
                 let untracked = root.join("untracked.rs");
@@ -130,6 +182,9 @@ fn automatic_deletion_policies() -> Result<(), Box<dyn Error>> {
                     "deletion-unstaged" => " D example.rs\n",
                     "deletion-with-modification" => " D example.rs\n M other.rs\n",
                     "deletion-with-untracked" => " D example.rs\n?? untracked.rs\n",
+                    "deletion-with-staged-modification" | "deletion-with-staged-addition" => {
+                        " D example.rs\n"
+                    }
                     _ => unreachable!(),
                 };
 
@@ -175,6 +230,26 @@ fn automatic_deletion_policies() -> Result<(), Box<dyn Error>> {
                 );
 
                 assert_eq!(git(&["rev-parse", "HEAD"])?, head_before);
+
+                assert_eq!(
+                    git(&["ls-files", "--stage", "--", "protected.txt"])?,
+                    protected_index_before
+                );
+
+                assert_eq!(
+                    git(&["ls-tree", "HEAD", "--", "protected.txt"])?,
+                    protected_head_before
+                );
+
+                if let Some(content) = protected_content_before {
+                    assert!(!protected.exists());
+                    assert_eq!(git(&["show", ":protected.txt"])?, content);
+
+                    assert_eq!(
+                        String::from_utf8(git(&["status", "--porcelain=v1", "--", "protected.txt"])?)?,
+                        protected_status.unwrap_or_default()
+                    );
+                }
 
                 let expected_after = if expected {
                     expected_before.replacen(" D example.rs", "D  example.rs", 1)

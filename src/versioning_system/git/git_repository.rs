@@ -525,9 +525,11 @@ impl GitRepository {
 
             match worktree {
                 b' ' => {}
-                b'D' => {
+                b'D' if index == b' ' => {
                     deletions.push(PathBuf::from(Self::os_string(record[3..].to_vec())?));
                 }
+                b'D' if isolated => return Ok(Vec::new()),
+                b'D' => {}
                 _ if isolated => return Ok(Vec::new()),
                 _ => {}
             }
@@ -564,7 +566,13 @@ impl GitRepository {
                 }
             }
 
-            Ok(Some(self.remove_from_index(&deletions)))
+            let mut command = self.git();
+
+            command
+                .args(["rm", "--cached", "--quiet", "--"])
+                .args(&deletions);
+
+            Ok(Some(command))
         })?;
 
         if !staged {
