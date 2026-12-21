@@ -120,6 +120,30 @@ fn resumed_persisted_transaction() -> Result<(), Box<dyn Error>> {
             "the transaction storage must not be visible to Git"
         );
 
+        let original_index = git(&["ls-files", "--stage"])?;
+        let original_head = git(&["rev-parse", "HEAD"])?;
+
+        for unexpected in [entry.join("personal.txt"), transactions.join("personal.txt")] {
+            fs::write(&unexpected, "personal data")?;
+
+            let output = command(env!("CARGO_BIN_EXE_standardizer"))
+                .arg("resume")
+                .output()?;
+            let stderr = String::from_utf8_lossy(&output.stderr);
+
+            assert!(!output.status.success(), "{stderr}");
+            assert!(stderr.contains("unexpected transaction data"), "{stderr}");
+            assert_eq!(fs::read_to_string(&unexpected)?, "personal data");
+            assert_eq!(fs::read_to_string(root.join("Cargo.toml"))?, before);
+            assert_eq!(git(&["ls-files", "--stage"])?, original_index);
+            assert_eq!(git(&["rev-parse", "HEAD"])?, original_head);
+            assert!(transactions.join("transaction_persisted").is_file());
+            assert!(!transactions.join("applying_changes").exists());
+            assert_eq!(fs::read_to_string(entry.join("after.sha256"))?, digest(after));
+
+            fs::remove_file(unexpected)?;
+        }
+
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
             .arg("resume")
             .output()?;

@@ -203,6 +203,8 @@ impl TransactionStore {
             Err(error) => return Err(error),
         }
 
+        self.inspect_global_data()?;
+
         let mut latest = None;
 
         for phase in TransactionPhase::ALL.into_iter().rev() {
@@ -212,6 +214,33 @@ impl TransactionStore {
         }
 
         Ok(latest)
+    }
+
+    /// Rejects foreign data in the global transaction directory before replay.
+    fn inspect_global_data(&self) -> io::Result<()> {
+        let entries = match fs::read_dir(&self.directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let allowed = name.to_str().is_some_and(|name| {
+                matches!(name, Self::ENTRY_COUNT | Self::REPROJECTION_REQUIRED | Self::DELETIONS_REQUIRED)
+                    || TransactionPhase::ALL.iter().any(|phase| phase.marker() == name)
+            });
+
+            if !allowed || !entry.file_type()?.is_file() {
+                return Err(io::Error::other(format!(
+                    "unexpected transaction data: {}",
+                    entry.path().display()
+                )));
+            }
+        }
+
+        Ok(())
     }
 
     /// Records `phase` durably before removing the markers of earlier phases.
@@ -294,6 +323,7 @@ impl TransactionStore {
     pub(crate) fn load(&self) -> Result<Vec<TransactionEntry>, Box<dyn Error>> {
         let mut directories = self.entry_directories()?;
         directories.sort();
+        Self::inspect_entries(directories.clone())?;
 
         let count_path = self.directory.join(Self::ENTRY_COUNT);
 
@@ -397,6 +427,23 @@ impl TransactionStore {
             return Ok(());
         }
 
+        let entries = Self::inspect_entries(directories)?;
+
+        let worker = CleanupWorker::start();
+
+        for (directory, files) in entries {
+            for file in files {
+                worker.remove(file);
+            }
+
+            worker.remove(directory);
+        }
+
+        worker.finish()
+    }
+
+    /// Inspects all entry names and types before publication or cleanup.
+    fn inspect_entries(directories: Vec<PathBuf>) -> io::Result<Vec<(PathBuf, Vec<PathBuf>)>> {
         let allowed = [
             Self::CONTENT,
             Self::FILE_PATH,
@@ -433,17 +480,7 @@ impl TransactionStore {
             entries.push((directory, files));
         }
 
-        let worker = CleanupWorker::start();
-
-        for (directory, files) in entries {
-            for file in files {
-                worker.remove(file);
-            }
-
-            worker.remove(directory);
-        }
-
-        worker.finish()
+        Ok(entries)
     }
 
     /// Ends the transaction: its data is gone, the last marker is removed last,
