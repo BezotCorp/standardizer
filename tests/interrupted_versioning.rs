@@ -2,13 +2,12 @@ use std::{
     env,
     error::Error,
     fs,
+    io::{BufRead, BufReader},
     path::PathBuf,
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
-
-use crate::simulators;
 
 #[test]
 fn interrupted_versioning() -> Result<(), Box<dyn Error>> {
@@ -73,64 +72,72 @@ fn interrupted_versioning() -> Result<(), Box<dyn Error>> {
             r#"{"rust":{"edition":"2024"}}"#,
         )?;
 
-        let path = env::var_os("PATH").ok_or("Missing PATH")?;
-        let git_binary = env::split_paths(&path)
-            .map(|directory| directory.join(format!("git{}", env::consts::EXE_SUFFIX)))
-            .find(|candidate| candidate.is_file())
-            .ok_or("Git executable not found")?;
-        let wrappers = root.join(".git/wrappers");
-        fs::create_dir(&wrappers)?;
-
-        // Holds the first staging operation until the test has killed
-        // Standardizer, so that the interruption happens exactly there.
-        simulators::compile(
-            include_str!("simulators/git_interceptor.rs"),
-            &root.join(".git/simulations"),
-            &wrappers.join(format!("git{}", env::consts::EXE_SUFFIX)),
-        )?;
-
-        let mut directories = vec![wrappers];
-        directories.extend(env::split_paths(&path));
-
+        let head = git(&["rev-parse", "HEAD"])?;
         let index = git(&["ls-files", "--stage"])?;
-        let mut interrupted = command(env!("CARGO_BIN_EXE_standardizer"))
-            .env("PATH", env::join_paths(directories)?)
-            .env("SIMULATED_GIT_REAL", &git_binary)
-            .env("SIMULATED_GIT_TRIGGER", "add")
-            .env("SIMULATED_GIT_MARKER", ".git/intervened")
-            .env("SIMULATED_GIT_EFFECT", "hold")
-            .env("SIMULATED_GIT_RELEASE", ".git/release")
-            .arg("fix")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+        let protected = b"fn protected(){println!(\"developer\");}\n";
+        fs::write(root.join("protected.rs"), protected)?;
+
+        // Git itself holds the index lock until its input is closed.
+        let holder = command("git")
+            .args(["update-index", "--index-info"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()?;
-        let transactions = root.join(".standardizer/transactions");
+        let lock = root.join(".git/index.lock");
+        let deadline = Instant::now() + Duration::from_secs(10);
 
-        let deadline = Instant::now() + Duration::from_secs(30);
-
-        while !root.join(".git/intervened").exists() && Instant::now() < deadline {
-            assert!(
-                interrupted.try_wait()?.is_none(),
-                "Standardizer finished before staging started"
-            );
-
+        while !lock.exists() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
 
-        assert!(
-            root.join(".git/intervened").is_dir(),
-            "Standardizer did not start staging"
-        );
+        if !lock.exists() {
+            let output = holder.wait_with_output()?;
 
-        interrupted.kill()?;
+            return Err(format!(
+                "Git did not acquire the index lock: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
 
+        let mut interrupted = command(env!("CARGO_BIN_EXE_standardizer"))
+            .arg("fix")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let transactions = root.join(".standardizer/transactions");
+        let mut stderr = BufReader::new(interrupted.stderr.take().ok_or("missing stderr")?);
+        let mut trace = String::new();
+
+        while stderr.read_line(&mut trace)? != 0 {
+            if trace.contains("Git index is temporarily locked") {
+                break;
+            }
+        }
+
+        let waiting = trace.contains("Git index is temporarily locked");
+        let versioning = transactions.join("updating_versioning").is_file();
+        let killed = interrupted.kill();
         let status = interrupted.wait()?;
 
-        fs::write(root.join(".git/release"), "")?;
+        // Closing stdin lets the real Git process release its own lock.
+        let holder = holder.wait_with_output()?;
 
+        assert!(
+            holder.status.success(),
+            "{}",
+            String::from_utf8_lossy(&holder.stderr)
+        );
+        assert!(waiting, "{trace}");
+        assert!(versioning, "Standardizer did not reach versioning");
+        killed?;
         assert!(!status.success());
         assert!(transactions.join("updating_versioning").is_file());
         assert_eq!(git(&["ls-files", "--stage"])?, index);
+        assert_eq!(git(&["rev-parse", "HEAD"])?, head);
+        assert_eq!(fs::read(root.join("protected.rs"))?, protected);
+        assert!(!lock.exists());
 
         let check = command(env!("CARGO_BIN_EXE_standardizer"))
             .arg("check")
@@ -162,6 +169,12 @@ fn interrupted_versioning() -> Result<(), Box<dyn Error>> {
             fs::read_to_string(root.join("Cargo.toml"))?
         );
         assert!(!root.join(".standardizer/transactions").exists());
+        assert!(!root.join(".standardizer/prepared").exists());
+        assert_eq!(git(&["rev-parse", "HEAD"])?, head);
+        assert_eq!(fs::read(root.join("protected.rs"))?, protected);
+        assert!(git(&["ls-files", "--", "protected.rs"])?.is_empty());
+        assert!(!lock.exists());
+        git(&["fsck", "--full"])?;
         assert!(
             git(&[
                 "status",

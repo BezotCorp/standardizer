@@ -1,6 +1,11 @@
-use std::{env, error::Error, fs, path::PathBuf, process::Command};
-
-use crate::simulators;
+use std::{
+    env,
+    error::Error,
+    fs,
+    io::{BufRead, BufReader},
+    path::PathBuf,
+    process::{Command, Stdio},
+};
 
 #[test]
 fn resume_retains_correction_lock() -> Result<(), Box<dyn Error>> {
@@ -70,36 +75,40 @@ fn resume_retains_correction_lock() -> Result<(), Box<dyn Error>> {
 
         let mut child = command(env!("CARGO_BIN_EXE_standardizer"))
             .arg("resume")
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
+        let stderr = child.stderr.take().ok_or("missing stderr")?;
+        let (ready, waiting) = std::sync::mpsc::channel();
 
-        let started = Instant::now();
-        let mut premature_exit = false;
+        let reader = thread::spawn(move || {
+            let mut trace = String::new();
 
-        while started.elapsed() < Duration::from_millis(500) {
-            if child.try_wait()?.is_some() {
-                premature_exit = true;
-                break;
+            for line in BufReader::new(stderr).lines() {
+                let line = line?;
+
+                if line.contains("another correction is running") {
+                    let _ = ready.send(());
+                }
+
+                trace.push_str(&line);
+                trace.push('\n');
             }
 
-            thread::sleep(Duration::from_millis(20));
-        }
+            Ok::<_, std::io::Error>(trace)
+        });
+
+        let observed = waiting.recv_timeout(Duration::from_secs(10)).is_ok();
+        let active = child.try_wait()?.is_none();
 
         drop(lock);
 
-        let output = child.wait_with_output()?;
+        let status = child.wait()?;
+        let trace = reader.join().map_err(|_| "stderr reader panicked")??;
 
-        assert!(
-            !premature_exit,
-            "Resume did not wait for the correction lock"
-        );
-
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert!(observed, "Resume did not wait for the correction lock: {trace}");
+        assert!(active, "Resume finished while the correction lock was held");
+        assert!(status.success(), "{trace}");
 
         // A pending correction forces resume to perform a fresh projection.
         let transactions = root.join(".standardizer/transactions");
@@ -107,72 +116,81 @@ fn resume_retains_correction_lock() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(&transactions)?;
         fs::write(transactions.join("reprojection_required"), "")?;
 
-        let path = env::var_os("PATH").ok_or("Missing PATH")?;
-
-        let git_binary = env::split_paths(&path)
-            .map(|directory| directory.join(format!("git{}", env::consts::EXE_SUFFIX)))
-            .find(|candidate| candidate.is_file())
-            .ok_or("Git executable not found")?;
-
-        let wrappers = root.join(".git/scenario-wrappers");
-
-        fs::create_dir_all(&wrappers)?;
-
-        simulators::compile(
-            include_str!("simulators/git_interceptor.rs"),
-            &root.join(".git/simulations"),
-            &wrappers.join(format!("git{}", env::consts::EXE_SUFFIX)),
-        )?;
-
-        let mut paths = vec![wrappers];
-        paths.extend(env::split_paths(&path));
-
-        let mut child = command(env!("CARGO_BIN_EXE_standardizer"))
-            .env("PATH", env::join_paths(paths)?)
-            .env("SIMULATED_GIT_REAL", &git_binary)
-            .env("SIMULATED_GIT_TRIGGER", "ls-files")
-            .env("SIMULATED_GIT_EFFECT", "pause")
-            .env("SIMULATED_GIT_TARGET", ".git/scenario-resume-entered")
-            .env("SIMULATED_GIT_RELEASE", ".git/scenario-resume-release")
-            .arg("resume")
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
+        let head = git(&["rev-parse", "HEAD"])?;
+        let index = git(&["ls-files", "--stage"])?;
+        // Git itself holds the index lock until its input is closed.
+        let holder = command("git")
+            .args(["update-index", "--index-info"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()?;
+        let lock = root.join(".git/index.lock");
+        let deadline = Instant::now() + Duration::from_secs(10);
 
-        let started = Instant::now();
-        let entered = root.join(".git/scenario-resume-entered");
-
-        while !entered.exists() && started.elapsed() < Duration::from_secs(5) {
-            if child.try_wait()?.is_some() {
-                break;
-            }
-
-            thread::sleep(Duration::from_millis(20));
+        while !lock.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
         }
 
-        let observed = entered.exists();
+        if !lock.exists() {
+            let output = holder.wait_with_output()?;
 
+            return Err(format!(
+                "Git did not acquire the index lock: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+
+        let mut child = command(env!("CARGO_BIN_EXE_standardizer"))
+            .arg("resume")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stderr = BufReader::new(child.stderr.take().ok_or("missing stderr")?);
+        let mut trace = String::new();
+
+        while stderr.read_line(&mut trace)? != 0 {
+            if trace.contains("Git index is temporarily locked") {
+                break;
+            }
+        }
+
+        let waiting = trace.contains("Git index is temporarily locked");
+        let versioning = transactions.join("updating_versioning").is_file();
+        let indexed = git(&["ls-files", "--stage"])?;
         let competing = OpenOptions::new().read(true).write(true).open(&lock_path)?;
-
         let acquisition = competing.try_lock();
-
         let protected = matches!(acquisition, Err(std::fs::TryLockError::WouldBlock));
 
         drop(competing);
 
-        fs::write(root.join(".git/scenario-resume-release"), "")?;
+        let holder = holder.wait_with_output()?;
 
-        let output = child.wait_with_output()?;
+        for line in stderr.lines() {
+            trace.push_str(&line?);
+            trace.push('\n');
+        }
 
-        assert!(observed, "Resume did not enter the recovery operation");
+        let status = child.wait()?;
 
         assert!(
-            output.status.success(),
+            holder.status.success(),
             "{}",
-            String::from_utf8_lossy(&output.stderr)
+            String::from_utf8_lossy(&holder.stderr)
         );
-
+        assert!(waiting, "{trace}");
+        assert!(versioning, "Resume did not reach versioning");
         assert!(protected, "Resume released its correction lock too early");
+        assert!(status.success(), "{trace}");
+        assert_eq!(indexed, index);
+        let expected = b"fn main() {\n    println!(\"hello\");\n}\n";
+        assert_eq!(fs::read(root.join("example.rs"))?, expected);
+        assert_eq!(git(&["show", ":example.rs"])?, expected);
+        assert_eq!(git(&["rev-parse", "HEAD"])?, head);
+        assert!(!transactions.exists());
+        assert!(!root.join(".standardizer/prepared").exists());
+        assert!(!lock.exists());
 
         Ok(())
     });
