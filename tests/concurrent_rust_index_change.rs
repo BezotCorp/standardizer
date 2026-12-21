@@ -2,9 +2,11 @@ use std::{
     env,
     error::Error,
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 #[test]
@@ -91,9 +93,41 @@ fn concurrent_rust_index_change() -> Result<(), Box<dyn Error>> {
             r#"{"rust":{"edition":"2024"}}"#,
         )?;
 
-        let lock = root.join(".git/index.lock");
+        let head = git(&["rev-parse", "HEAD"])?;
+        let parser_path = "crates/parser/Cargo.toml";
+        let original_index = git(&["ls-files", "--stage", "--", parser_path])?;
+        let mode = std::str::from_utf8(&original_index)?
+            .split_whitespace()
+            .next()
+            .ok_or("missing Git mode")?;
+        let developer = b"# staged by the developer\n";
+        fs::write(root.join(".git/developer-content"), developer)?;
+        let blob = git(&["hash-object", "-w", "--", ".git/developer-content"])?;
+        let blob = std::str::from_utf8(&blob)?.trim();
 
-        fs::write(&lock, "")?;
+        // Git itself holds the index lock until its input is closed.
+        let mut holder = command("git")
+            .args(["update-index", "--index-info"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let lock = root.join(".git/index.lock");
+        let deadline = Instant::now() + Duration::from_secs(10);
+
+        while !lock.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        if !lock.exists() {
+            let output = holder.wait_with_output()?;
+
+            return Err(format!(
+                "Git did not acquire the index lock: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
 
         let mut child = command(env!("CARGO_BIN_EXE_standardizer"))
             .arg("fix")
@@ -114,33 +148,46 @@ fn concurrent_rust_index_change() -> Result<(), Box<dyn Error>> {
             }
         }
 
-        assert!(stderr.contains("temporarily locked"), "{stderr}");
+        let waiting = stderr.contains("temporarily locked");
+        let parser = root.join(parser_path);
+        let corrected = fs::read(&parser)?;
+        let versioning = root
+            .join(".standardizer/transactions/updating_versioning")
+            .is_file();
+        let observed_index = git(&["ls-files", "--stage", "--", parser_path])?;
 
-        let parser = root.join("crates/parser/Cargo.toml");
-        let corrected = fs::read_to_string(&parser)?;
-        let alternate = root.join(".git/developer-index");
-
-        fs::copy(root.join(".git/index"), &alternate)?;
-        fs::write(&parser, "# staged by the developer\n")?;
-
-        let staging = command("git")
-            .env("GIT_INDEX_FILE", &alternate)
-            .args(["add", "--", "crates/parser/Cargo.toml"])
-            .output()?;
-
-        assert!(staging.status.success());
-
-        fs::rename(&alternate, root.join(".git/index"))?;
-        fs::write(&parser, corrected)?;
-
-        fs::remove_file(&lock)?;
+        // The competing Git operation stages its own blob while it owns the
+        // real index lock. The working tree remains as Standardizer wrote it.
+        writeln!(
+            holder.stdin.as_mut().ok_or("missing Git stdin")?,
+            "{mode} {blob}\t{parser_path}"
+        )?;
+        let holder = holder.wait_with_output()?;
 
         for line in lines {
             stderr.push_str(&line?);
             stderr.push('\n');
         }
 
-        assert!(child.wait()?.success(), "{stderr}");
+        let status = child.wait()?;
+
+        assert!(
+            holder.status.success(),
+            "{}",
+            String::from_utf8_lossy(&holder.stderr)
+        );
+        assert!(waiting, "{stderr}");
+        assert!(versioning, "Standardizer did not reach versioning");
+        assert_eq!(observed_index, original_index);
+        assert!(status.success(), "{stderr}");
+        assert!(stderr.contains("skipping changed file"), "{stderr}");
+        assert_eq!(fs::read(&parser)?, corrected);
+        assert!(std::str::from_utf8(&corrected)?.contains("edition.workspace = true"));
+        assert_eq!(git(&["rev-parse", "HEAD"])?, head);
+        assert!(!lock.exists());
+        assert!(!root.join(".standardizer/transactions").exists());
+        assert!(!root.join(".standardizer/prepared").exists());
+        git(&["fsck", "--full"])?;
         assert_eq!(
             String::from_utf8(git(&["show", ":crates/parser/Cargo.toml"])?)?,
             "# staged by the developer\n"

@@ -1,4 +1,13 @@
-use std::{env, error::Error, fs, path::PathBuf, process::Command};
+use std::{
+    env,
+    error::Error,
+    fs,
+    io::{BufRead, BufReader},
+    path::PathBuf,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn simultaneous_fixes() -> Result<(), Box<dyn Error>> {
@@ -109,30 +118,96 @@ fn simultaneous_fixes() -> Result<(), Box<dyn Error>> {
         assert_eq!(snapshot()?, original);
         assert_eq!(git(&["ls-files", "--stage"])?, original_index);
 
-        let first = command(env!("CARGO_BIN_EXE_standardizer"))
-            .arg("fix")
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
+        // Git itself holds the index lock until its input is closed.
+        let holder = command("git")
+            .args(["update-index", "--index-info"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()?;
+        let lock = root.join(".git/index.lock");
+        let deadline = Instant::now() + Duration::from_secs(10);
 
-        let second = command(env!("CARGO_BIN_EXE_standardizer"))
-            .arg("fix")
-            .output();
-
-        let first = first.wait_with_output()?;
-        let second = second?;
-
-        for (name, output) in [("First fix", &first), ("Second fix", &second)] {
-            println!("{name}: {}", output.status);
-            println!("stdout:\n{}", String::from_utf8_lossy(&output.stdout));
-            println!("stderr:\n{}", String::from_utf8_lossy(&output.stderr));
-
-            assert!(
-                output.status.success(),
-                "{name} failed: {}",
-                String::from_utf8_lossy(&output.stderr),
-            );
+        while !lock.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
         }
+
+        if !lock.exists() {
+            let output = holder.wait_with_output()?;
+
+            return Err(format!(
+                "Git did not acquire the index lock: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+
+        let mut first = command(env!("CARGO_BIN_EXE_standardizer"))
+            .arg("fix")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut first_stderr = BufReader::new(first.stderr.take().ok_or("missing stderr")?);
+        let mut first_trace = String::new();
+
+        while first_stderr.read_line(&mut first_trace)? != 0 {
+            if first_trace.contains("Git index is temporarily locked") {
+                break;
+            }
+        }
+
+        let first_waiting = first_trace.contains("Git index is temporarily locked");
+        let versioning = root
+            .join(".standardizer/transactions/updating_versioning")
+            .is_file();
+
+        let mut second = command(env!("CARGO_BIN_EXE_standardizer"))
+            .arg("fix")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut second_stderr = BufReader::new(second.stderr.take().ok_or("missing stderr")?);
+        let mut second_trace = String::new();
+
+        while second_stderr.read_line(&mut second_trace)? != 0 {
+            if second_trace.contains("another correction is running") {
+                break;
+            }
+        }
+
+        let second_waiting = second_trace.contains("another correction is running");
+        let both_active = first.try_wait()?.is_none() && second.try_wait()?.is_none();
+
+        let holder = holder.wait_with_output()?;
+
+        for line in first_stderr.lines() {
+            first_trace.push_str(&line?);
+            first_trace.push('\n');
+        }
+
+        for line in second_stderr.lines() {
+            second_trace.push_str(&line?);
+            second_trace.push('\n');
+        }
+
+        let first_status = first.wait()?;
+        let second_status = second.wait()?;
+
+        assert!(
+            holder.status.success(),
+            "{}",
+            String::from_utf8_lossy(&holder.stderr)
+        );
+        assert!(first_waiting, "{first_trace}");
+        assert!(versioning, "First fix did not reach versioning");
+        assert!(second_waiting, "{second_trace}");
+        assert!(both_active, "The fixes did not overlap");
+        assert!(first_status.success(), "{first_trace}");
+        assert!(second_status.success(), "{second_trace}");
+        assert!(
+            second_trace.contains("correction lock acquired"),
+            "{second_trace}"
+        );
 
         let actual = snapshot()?;
 
