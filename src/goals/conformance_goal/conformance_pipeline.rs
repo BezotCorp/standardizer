@@ -57,7 +57,7 @@ impl<'a> ConformancePipeline<'a> {
             eprintln!("standardizer: evaluating recovered files again");
         }
 
-        self.correct()
+        self.correct(ConformanceIntent::Fix)
     }
 
     /// Recovers what an interrupted run left, the same way as `fix`, and
@@ -79,16 +79,16 @@ impl<'a> ConformancePipeline<'a> {
 
         eprintln!("standardizer: evaluating recovered files again");
 
-        self.correct()
+        self.correct(ConformanceIntent::Resume)
     }
 
     /// Runs a fresh correction while the caller holds the correction lock.
-    fn correct(&self) -> Result<bool, Box<dyn Error>> {
+    fn correct(&self, intent: ConformanceIntent) -> Result<bool, Box<dyn Error>> {
         let store = StandardizerDirectory::transaction_store(self.repository.root());
         let mut attempt = 1;
 
         loop {
-            if let Some(passed) = self.attempt(&store)? {
+            if let Some(passed) = self.attempt(&store, intent)? {
                 return Ok(passed);
             }
 
@@ -106,12 +106,16 @@ impl<'a> ConformancePipeline<'a> {
 
     /// Projects, publishes and versions the corrections once. `None` when
     /// concurrent changes require a fresh projection.
-    fn attempt(&self, store: &TransactionStore) -> Result<Option<bool>, Box<dyn Error>> {
+    fn attempt(
+        &self,
+        store: &TransactionStore,
+        intent: ConformanceIntent,
+    ) -> Result<Option<bool>, Box<dyn Error>> {
         let root = self.repository.root();
         let configuration = RepositoryConfiguration::load(root)?;
         let plan = RustPlan::new(self.repository, &configuration)?;
         let transaction = Transaction::begin(store.clone())?;
-        let projection = match self.project(&plan) {
+        let projection = match self.project(&plan, intent) {
             Ok(projection) => projection,
             Err(error) => {
                 store.require_reprojection()?;
@@ -185,13 +189,18 @@ impl<'a> ConformancePipeline<'a> {
     }
 
     /// Projects repository changes before publishing them.
-    fn project(&self, plan: &RustPlan<'_>) -> Result<Projection, Box<dyn Error>> {
+    fn project(
+        &self,
+        plan: &RustPlan<'_>,
+        intent: ConformanceIntent,
+    ) -> Result<Projection, Box<dyn Error>> {
         let files = self.repository.candidates()?;
         let native = NativeConformance::new(self.repository, plan, &files);
         let mut changes = native.project()?;
 
         changes.extend(native.ignore_rules()?);
 
-        Conformance::new(self.repository, plan, &files)?.project(changes)
+        Conformance::new(self.repository, plan, &files)?
+            .project(changes, intent == ConformanceIntent::Fix)
     }
 }

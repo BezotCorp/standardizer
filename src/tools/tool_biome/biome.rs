@@ -41,7 +41,7 @@ impl Biome {
     }
 
     /// Like `find`, telling how to install Biome when none is compatible.
-    /// Only a correction, which may modify the machine, `offer`s to install it.
+    /// Only `fix` may offer to install it.
     pub(crate) fn require(root: &Path, offer: bool) -> Result<Option<Self>, Box<dyn Error>> {
         if let Some(biome) = Self::find(root)? {
             return Ok(Some(biome));

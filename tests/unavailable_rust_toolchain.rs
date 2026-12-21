@@ -73,26 +73,32 @@ fn unavailable_rust_toolchain() -> Result<(), Box<dyn Error>> {
         let rustup_home = root.join(".git/isolated-rustup");
         fs::create_dir(&rustup_home)?;
 
-        let output = command(env!("CARGO_BIN_EXE_standardizer"))
-            .env("RUSTUP_HOME", &rustup_home)
-            .env("RUSTUP_AUTO_INSTALL", "0")
-            .arg("fix")
-            .output()?;
+        let head = git(&["rev-parse", "HEAD"])?;
+        let indexed_source = git(&["show", ":src/lib.rs"])?;
 
-        assert!(
-            !output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        // The failed fix leaves a pending reprojection. Resume must report
+        // the same unavailable required toolchain, not silently succeed.
+        for intent in ["check", "fix", "resume"] {
+            let output = command(env!("CARGO_BIN_EXE_standardizer"))
+                .env("RUSTUP_HOME", &rustup_home)
+                .env("RUSTUP_AUTO_INSTALL", "0")
+                .arg(intent)
+                .output()?;
+            let stderr = String::from_utf8_lossy(&output.stderr);
 
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("Rustfmt is unavailable")
-                && String::from_utf8_lossy(&output.stderr).contains("toolchain 1.31.7")
-        );
-        assert_eq!(
-            fs::read_to_string(root.join("src/lib.rs"))?,
-            "pub fn  engine() {}\n"
-        );
+            assert!(!output.status.success(), "{intent}: {stderr}");
+            assert!(
+                stderr.contains("Rustfmt is unavailable")
+                    && stderr.contains("toolchain 1.31.7"),
+                "{intent}: {stderr}"
+            );
+            assert_eq!(
+                fs::read_to_string(root.join("src/lib.rs"))?,
+                "pub fn  engine() {}\n"
+            );
+            assert_eq!(git(&["show", ":src/lib.rs"])?, indexed_source);
+            assert_eq!(git(&["rev-parse", "HEAD"])?, head);
+        }
 
         let toolchains = command("rustup")
             .env("RUSTUP_HOME", &rustup_home)

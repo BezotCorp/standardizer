@@ -18,8 +18,7 @@ pub(crate) struct Rustfmt<'a> {
     plan: &'a RustPlan<'a>,
     /// The Rustfmt executables found, by project directory and toolchain.
     executables: BTreeMap<(PathBuf, Option<String>), Option<PathBuf>>,
-    /// Whether a missing Rustfmt may be installed, which only a correction
-    /// offers.
+    /// Whether a missing Rustfmt may be offered for installation, only during `fix`.
     offer: bool,
 }
 
@@ -37,9 +36,9 @@ impl<'a> Rustfmt<'a> {
         }
     }
 
-    pub(crate) fn projecting(root: &'a Path, plan: &'a RustPlan<'a>) -> Self {
+    pub(crate) fn projecting(root: &'a Path, plan: &'a RustPlan<'a>, offer: bool) -> Self {
         Self {
-            offer: true,
+            offer,
             ..Self::checking(root, plan)
         }
     }

@@ -107,17 +107,18 @@ impl<'a> Conformance<'a> {
     pub(crate) fn project(
         &self,
         mut native: Vec<PlannedChange>,
+        offer: bool,
     ) -> Result<Projection, Box<dyn Error>> {
         let root = self.repository.root();
         let tools = self.routed_tools(&native)?;
 
         let biome = if tools.values().any(|tools| tools.contains(&Tool::Biome)) {
-            Biome::require(root, true)?
+            Biome::require(root, offer)?
         } else {
             None
         };
 
-        let mut rustfmt = Rustfmt::projecting(root, self.plan);
+        let mut rustfmt = Rustfmt::projecting(root, self.plan, offer);
         let native_numbers = native
             .iter()
             .enumerate()
