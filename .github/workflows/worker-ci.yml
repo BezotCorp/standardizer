@@ -84,6 +84,49 @@ jobs:
       - name: Standardizer
         run: standardizer check
 
+      - name: Install test repository preparer
+        shell: bash
+        env:
+          PREPARER_VERSION: "1.1.0"
+          MATRIX_OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+
+          case "$MATRIX_OS" in
+            ubuntu-latest)
+              target="x86_64-unknown-linux-gnu"
+              checksum="b75be02c35d8d46c28f22c5f0ee1211d3297265f976abe1e74801609819ae438"
+              ;;
+            windows-latest)
+              target="x86_64-pc-windows-msvc"
+              checksum="3b732b914dba2a29a03f3b098ba14b3ddff9d26ea0dbd363b9f66f369f4ad53c"
+              ;;
+            *)
+              cargo install standardizer-prepare-test-repository --version "=$PREPARER_VERSION" --locked
+              exit 0
+              ;;
+          esac
+
+          directory="$RUNNER_TEMP/standardizer-prepare-test-repository-$PREPARER_VERSION"
+          archive="standardizer-prepare-test-repository-$target.tar.gz"
+
+          mkdir -p "$directory"
+          cd "$directory"
+
+          curl --fail --location --retry 3 \
+            "https://github.com/BezotCorp/standardizer-prepare-test-repository/releases/download/$PREPARER_VERSION/$archive" \
+            --output "$archive"
+
+          printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check -
+
+          tar -xzf "$archive"
+
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            printf '%s\n' "$(cygpath -w "$directory")" >> "$GITHUB_PATH"
+          else
+            printf '%s\n' "$directory" >> "$GITHUB_PATH"
+          fi
+
       - name: Validate production build
         shell: bash
         run: |

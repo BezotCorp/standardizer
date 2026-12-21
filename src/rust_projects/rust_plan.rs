@@ -1,0 +1,104 @@
+use crate::{
+    configuration::RepositoryConfiguration,
+    native_correction::NativeCorrection,
+    rust_projects::{
+        CargoManifest, CargoTopology, EffectiveConventions, ManifestPlanner, RustContext,
+        RustLayout, RustResolution, ToolchainPlanner,
+    },
+    tools::RustfmtPlanner,
+    versioning_system::GitRepository,
+};
+use std::{
+    collections::BTreeSet,
+    error::Error,
+    path::{Path, PathBuf},
+};
+
+/// Everything known about the Rust conventions of a repository before any file
+/// is modified.
+pub(crate) struct RustPlan<'a> {
+    configuration: &'a RepositoryConfiguration,
+    topology: CargoTopology,
+    corrections: Vec<NativeCorrection>,
+    administered: BTreeSet<PathBuf>,
+}
+
+impl<'a> RustPlan<'a> {
+    pub(crate) fn new(
+        repository: &GitRepository,
+        configuration: &'a RepositoryConfiguration,
+    ) -> Result<Self, Box<dyn Error>> {
+        let (manifests, toolchain_files, rustfmt_files) =
+            RustLayout::discover(repository, configuration)?.into_parts();
+        let membership = manifests
+            .iter()
+            .map(|(path, manifest)| {
+                (
+                    path.clone(),
+                    (manifest.workspace_members(), manifest.workspace_exclude()),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let mut topology = CargoTopology::build(repository, configuration, manifests)?;
+        let mut corrections = Vec::new();
+        let mut administered = BTreeSet::new();
+
+        if configuration.declares_rust() {
+            ManifestPlanner::plan(repository.root(), configuration, &mut topology)?;
+
+            for (path, before) in membership {
+                if let Some(manifest) = topology.manifest(&path)
+                    && manifest.has_workspace()
+                    && (manifest.workspace_members(), manifest.workspace_exclude()) != before
+                {
+                    ManifestPlanner::default_members(&mut topology, &path)?;
+                }
+            }
+            EffectiveConventions::validate(repository.root(), configuration, &topology)?;
+
+            for (directory, manifest) in topology.manifests() {
+                if manifest.administered() {
+                    administered.insert(CargoManifest::path_in(directory));
+                }
+
+                corrections.extend(manifest.correction(directory));
+            }
+
+            let resolution = RustResolution::new(configuration, &topology);
+
+            corrections.extend(ToolchainPlanner::plan(
+                &resolution,
+                &topology,
+                &toolchain_files,
+                &mut administered,
+            )?);
+            corrections.extend(RustfmtPlanner::plan(
+                &resolution,
+                &rustfmt_files,
+                &mut administered,
+            )?);
+        }
+
+        Ok(Self {
+            administered,
+            configuration,
+            topology,
+            corrections,
+        })
+    }
+
+    /// Native files whose content a team convention governs, conforming or not.
+    pub(crate) fn administered(&self) -> &BTreeSet<PathBuf> {
+        &self.administered
+    }
+
+    pub(crate) fn corrections(&self) -> &[NativeCorrection] {
+        &self.corrections
+    }
+
+    /// The context of a Rust source file, given relative to the repository root.
+    pub(crate) fn context(&self, root: &Path, file: &Path) -> RustContext {
+        RustResolution::new(self.configuration, &self.topology)
+            .context(root, file.parent().unwrap_or(Path::new("")))
+    }
+}

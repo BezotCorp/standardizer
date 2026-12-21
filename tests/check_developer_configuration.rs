@@ -4,12 +4,6 @@ use std::{env, error::Error, fs, path::PathBuf, process::Command};
 fn developer_checks_without_untracking_personal_configuration() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            preparation.env_remove(key);
-        }
-    }
-
     let preparation = preparation
         .arg("configuration-tracked-developer")
         .output()?;
@@ -40,20 +34,19 @@ fn developer_checks_without_untracking_personal_configuration() -> Result<(), Bo
             let mut command = Command::new(executable);
             command.current_dir(&root);
 
-            for (key, _) in env::vars_os() {
-                if key.to_string_lossy().starts_with("GIT_") {
-                    command.env_remove(key);
-                }
-            }
-
-            command.env("GIT_CONFIG_NOSYSTEM", "1");
-            command.env("GIT_CONFIG_GLOBAL", root.join(".git/test-global-config"));
-            command.env("LC_ALL", "C");
-
             command
         };
 
         let path = root.join(".standardizer/dev.json");
+        fs::write(&path, r#"{"versioning":{"automatic_deletions":"never"}}"#)?;
+        let staged = command("git")
+            .args(["add", "--force", "--", ".standardizer/dev.json"])
+            .output()?;
+        assert!(
+            staged.status.success(),
+            "{}",
+            String::from_utf8_lossy(&staged.stderr)
+        );
         let before = fs::read(&path)?;
 
         let index_before = command("git")

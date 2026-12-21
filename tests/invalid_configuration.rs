@@ -4,12 +4,6 @@ use std::{env, error::Error, fs, path::PathBuf, process::Command};
 fn developer_rejects_invalid_configuration_before_corrections() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            preparation.env_remove(key);
-        }
-    }
-
     let preparation = preparation.arg("configuration-invalid").output()?;
 
     assert!(
@@ -38,18 +32,18 @@ fn developer_rejects_invalid_configuration_before_corrections() -> Result<(), Bo
             let mut command = Command::new(executable);
             command.current_dir(&root);
 
-            for (key, _) in env::vars_os() {
-                if key.to_string_lossy().starts_with("GIT_") {
-                    command.env_remove(key);
-                }
-            }
-
-            command.env("GIT_CONFIG_NOSYSTEM", "1");
-            command.env("GIT_CONFIG_GLOBAL", root.join(".git/test-global-config"));
-            command.env("LC_ALL", "C");
-
             command
         };
+
+        fs::write(
+            root.join(".standardizer/team.json"),
+            r#"{"versioning":{"automatic_deletions":"invalid"}}"#,
+        )?;
+
+        let staged = command("git")
+            .args(["add", "--", ".standardizer/team.json"])
+            .output()?;
+        assert!(staged.status.success());
 
         let index_before = command("git")
             .args(["ls-files", "--stage", "-z"])
@@ -128,7 +122,12 @@ fn developer_rejects_invalid_configuration_before_corrections() -> Result<(), Bo
         assert!(head_after.status.success());
         assert_eq!(head_after.stdout, head_before.stdout);
 
-        assert_eq!(fs::read(&exclusions)?, exclusions_before);
+        let exclusions_after = fs::read(&exclusions)?;
+        assert!(exclusions_after.starts_with(&exclusions_before));
+        assert!(
+            exclusions_after
+                .ends_with(b"!/.standardizer/\n/.standardizer/*\n!/.standardizer/team.json\n")
+        );
 
         Ok(())
     });

@@ -1,0 +1,134 @@
+use std::{env, error::Error, fs, path::PathBuf, process::Command};
+
+#[test]
+fn conflicting_toml_arrays() -> Result<(), Box<dyn Error>> {
+    let mut preparation = Command::new("standardizer-prepare-test-repository");
+
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2021",
+            "--crate",
+            "engine",
+            "2021",
+        ])
+        .output()?;
+
+    assert!(
+        preparation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preparation.stderr)
+    );
+
+    let root = PathBuf::from(String::from_utf8(preparation.stdout)?.trim());
+
+    assert_eq!(
+        root.canonicalize()?.parent(),
+        Some(env::temp_dir().canonicalize()?.as_path())
+    );
+
+    assert!(
+        root.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("standardizer-test-"))
+    );
+
+    assert!(root.join(".git").is_dir());
+
+    let result = std::panic::catch_unwind(|| -> Result<(), Box<dyn Error>> {
+        let command = |executable: &str| {
+            let mut command = Command::new(executable);
+            command.current_dir(&root);
+
+            command
+        };
+
+        let git = |args: &[&str]| -> Result<Vec<u8>, Box<dyn Error>> {
+            let output = command("git").args(args).output()?;
+
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+
+            Ok(output.stdout)
+        };
+
+        let workspace = r#"[workspace]
+members = ["engine"]
+
+[profile.release]
+opt-level = 3
+
+[[profile.release.scenario]]
+name = "first"
+enabled = true
+
+[[profile.release.scenario]]
+name = "second"
+enabled = false
+"#;
+
+        let package = r#"[package]
+name = "engine"
+version = "0.1.0"
+edition = "2021"
+
+[profile.release]
+opt-level = 3
+scenario = [{ enabled = true, name = "first" }, { name = "second", enabled = true }]
+"#;
+
+        fs::write(root.join("Cargo.toml"), workspace)?;
+        fs::write(root.join("engine/Cargo.toml"), package)?;
+
+        git(&["add", "--all"])?;
+        git(&["commit", "-m", "Prepare integration scenario"])?;
+
+        fs::create_dir_all(root.join(".standardizer"))?;
+
+        fs::write(
+            root.join(".standardizer/team.json"),
+            r#"{"rust":{"standalone":["engine"]}}"#,
+        )?;
+
+        let output = command(env!("CARGO_BIN_EXE_standardizer"))
+            .arg("fix")
+            .output()?;
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert!(!output.status.success(), "{stderr}");
+
+        assert!(
+            stderr.contains("conflicting root configuration"),
+            "{stderr}"
+        );
+
+        assert_eq!(fs::read_to_string(root.join("Cargo.toml"))?, workspace);
+
+        assert_eq!(fs::read_to_string(root.join("engine/Cargo.toml"))?, package);
+
+        assert_eq!(git(&["show", ":engine/Cargo.toml"])?, package.as_bytes());
+
+        Ok(())
+    });
+
+    let cleanup = fs::remove_dir_all(&root);
+
+    match result {
+        Ok(result) => {
+            cleanup?;
+            result
+        }
+        Err(payload) => {
+            if let Err(error) = cleanup {
+                eprintln!("Repository cleanup failed: {error}");
+            }
+
+            std::panic::resume_unwind(payload)
+        }
+    }
+}

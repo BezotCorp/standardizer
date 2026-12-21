@@ -4,12 +4,6 @@ use std::{env, error::Error, fs, path::PathBuf, process::Command};
 fn partial_formatter_failure() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            preparation.env_remove(key);
-        }
-    }
-
     let preparation = preparation.arg("tracked").output()?;
 
     assert!(
@@ -37,16 +31,6 @@ fn partial_formatter_failure() -> Result<(), Box<dyn Error>> {
         let command = |executable: &str| {
             let mut command = Command::new(executable);
             command.current_dir(&root);
-
-            for (key, _) in env::vars_os() {
-                if key.to_string_lossy().starts_with("GIT_") {
-                    command.env_remove(key);
-                }
-            }
-
-            command.env("GIT_CONFIG_NOSYSTEM", "1");
-            command.env("GIT_CONFIG_GLOBAL", root.join(".git/test-global-config"));
-            command.env("LC_ALL", "C");
 
             command
         };
@@ -99,8 +83,24 @@ fn partial_formatter_failure() -> Result<(), Box<dyn Error>> {
         let disk = fs::read(root.join("example.rs"))?;
         let index = git(&["show", ":example.rs"])?;
 
-        assert!(disk == original || disk == formatted);
-        assert!(index == original || index == formatted);
+        assert_eq!(disk, original);
+        assert_eq!(index, original);
+
+        fs::write(root.join("invalid.rs"), "fn main() {}\n")?;
+        git(&["add", "--", "invalid.rs"])?;
+
+        let retry = command(env!("CARGO_BIN_EXE_standardizer"))
+            .arg("fix")
+            .output()?;
+
+        assert!(
+            retry.status.success(),
+            "{}",
+            String::from_utf8_lossy(&retry.stderr)
+        );
+
+        assert_eq!(fs::read(root.join("example.rs"))?, formatted);
+        assert_eq!(git(&["show", ":example.rs"])?, formatted);
 
         assert_eq!(git(&["rev-parse", "HEAD"])?, head);
 

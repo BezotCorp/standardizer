@@ -1,5 +1,5 @@
 mod biome;
 mod biome_installation;
 
-pub(crate) use biome::Biome;
-pub(crate) use biome_installation::BiomeInstallation;
+pub(crate) use crate::tools::tool_biome::biome::Biome;
+pub(crate) use crate::tools::tool_biome::biome_installation::BiomeInstallation;

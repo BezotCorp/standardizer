@@ -1,7 +1,3 @@
-use crate::tools::tool_configuration;
-use reqwest::blocking::Client;
-use semver::Version;
-use standardizer_common::tools::Tool;
 use std::{
     env,
     error::Error,
@@ -11,27 +7,33 @@ use std::{
     process::{self, Command},
 };
 
+use crate::tools::tool_configuration;
+use reqwest::blocking::Client;
+use semver::Version;
+use standardizer_common::tools::{Tool, ToolDefinition};
+
 pub(crate) struct BiomeInstallation;
 
 impl BiomeInstallation {
     pub(crate) fn minimum_version() -> Result<Version, Box<dyn Error>> {
-        let configuration = tool_configuration::load()?;
-
-        let definition = configuration
-            .definition(Tool::Biome)
-            .ok_or("missing tool definition for biome")?;
-
-        Ok(Version::parse(definition.minimum_version())?)
+        Self::configured_version(ToolDefinition::minimum_version)
     }
 
     pub(crate) fn managed_version() -> Result<Version, Box<dyn Error>> {
+        Self::configured_version(ToolDefinition::managed_version)
+    }
+
+    /// A version `select`ed from the definition of Biome.
+    fn configured_version(
+        select: impl for<'a> Fn(&'a ToolDefinition) -> &'a str,
+    ) -> Result<Version, Box<dyn Error>> {
         let configuration = tool_configuration::load()?;
 
         let definition = configuration
             .definition(Tool::Biome)
             .ok_or("missing tool definition for biome")?;
 
-        Ok(Version::parse(definition.managed_version())?)
+        Ok(Version::parse(select(definition))?)
     }
 
     pub(crate) fn managed_path() -> Result<PathBuf, Box<dyn Error>> {

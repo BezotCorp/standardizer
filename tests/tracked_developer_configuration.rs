@@ -4,12 +4,6 @@ use std::{env, error::Error, fs, path::PathBuf, process::Command};
 fn developer_protects_tracked_personal_configuration() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            preparation.env_remove(key);
-        }
-    }
-
     let preparation = preparation
         .arg("configuration-tracked-developer")
         .output()?;
@@ -40,20 +34,19 @@ fn developer_protects_tracked_personal_configuration() -> Result<(), Box<dyn Err
             let mut command = Command::new(executable);
             command.current_dir(&root);
 
-            for (key, _) in env::vars_os() {
-                if key.to_string_lossy().starts_with("GIT_") {
-                    command.env_remove(key);
-                }
-            }
-
-            command.env("GIT_CONFIG_NOSYSTEM", "1");
-            command.env("GIT_CONFIG_GLOBAL", root.join(".git/test-global-config"));
-            command.env("LC_ALL", "C");
-
             command
         };
 
         let path = root.join(".standardizer/dev.json");
+        fs::write(&path, r#"{"versioning":{"automatic_deletions":"never"}}"#)?;
+        let staged = command("git")
+            .args(["add", "--force", "--", ".standardizer/dev.json"])
+            .output()?;
+        assert!(
+            staged.status.success(),
+            "{}",
+            String::from_utf8_lossy(&staged.stderr)
+        );
         let before = fs::read(&path)?;
 
         let tracked_before = command("git")
@@ -101,12 +94,9 @@ fn developer_protects_tracked_personal_configuration() -> Result<(), Box<dyn Err
             );
         }
 
-        assert_eq!(
+        assert!(
             exclusions_after
-                .lines()
-                .filter(|line| *line == "/.standardizer/dev.json")
-                .count(),
-            1
+                .ends_with("!/.standardizer/\n/.standardizer/*\n!/.standardizer/team.json\n")
         );
 
         // A second execution must not duplicate the exclusion.

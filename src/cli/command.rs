@@ -1,6 +1,8 @@
-use crate::cli::help::{HELP, conformance_help};
+use crate::cli::{
+    help::{HELP, RESUME_HELP, conformance_help},
+    tools_command,
+};
 use crate::goals::ConformancePipeline;
-use crate::tools::ToolCommand;
 use std::{env, error::Error, iter};
 
 pub(crate) fn run() -> Result<(), Box<dyn Error>> {
@@ -24,15 +26,19 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
 
-        Some("tools") => ToolCommand::run(arguments),
-        Some(name @ ("check" | "fix")) => {
+        Some("tools") => tools_command::run(arguments),
+        Some(name @ ("check" | "fix" | "resume")) => {
             let rest: Vec<_> = arguments.collect();
 
             if rest
                 .iter()
                 .any(|argument| matches!(argument.to_str(), Some("-h" | "--help")))
             {
-                print!("{}", conformance_help(name));
+                if name == "resume" {
+                    print!("{RESUME_HELP}");
+                } else {
+                    print!("{}", conformance_help(name));
+                }
 
                 return Ok(());
             }

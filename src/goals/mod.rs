@@ -1,3 +1,5 @@
 mod conformance_goal;
 
-pub(crate) use conformance_goal::{Conformance, ConformanceIntent, ConformancePipeline};
+pub(crate) use crate::goals::conformance_goal::{
+    Conformance, ConformanceIntent, ConformancePipeline, NativeConformance, Projection, Recovery,
+};

@@ -1,0 +1,123 @@
+use std::{env, error::Error, fs, path::PathBuf, process::Command};
+
+#[test]
+fn native_rust_edition() -> Result<(), Box<dyn Error>> {
+    let mut preparation = Command::new("standardizer-prepare-test-repository");
+
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--crate",
+            ".",
+            "2024",
+            "--crate",
+            "old",
+            "2021",
+            "--crate",
+            "new",
+            "2024",
+        ])
+        .output()?;
+
+    assert!(
+        preparation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preparation.stderr)
+    );
+
+    let root = PathBuf::from(String::from_utf8(preparation.stdout)?.trim());
+
+    assert_eq!(
+        root.canonicalize()?.parent(),
+        Some(env::temp_dir().canonicalize()?.as_path())
+    );
+
+    assert!(
+        root.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("standardizer-test-"))
+    );
+
+    assert!(root.join(".git").is_dir());
+
+    let result = std::panic::catch_unwind(|| -> Result<(), Box<dyn Error>> {
+        let command = |executable: &str| {
+            let mut command = Command::new(executable);
+            command.current_dir(&root);
+
+            command
+        };
+
+        let git = |args: &[&str]| -> Result<Vec<u8>, Box<dyn Error>> {
+            let output = command("git").args(args).output()?;
+
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+
+            Ok(output.stdout)
+        };
+
+        for (path, content) in [
+            (
+                "old/Cargo.toml",
+                "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+            ),
+            ("old/src/lib.rs", "use values::{a10, a9};\n"),
+            (
+                "new/Cargo.toml",
+                "[package]\nname = \"parser\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+            ),
+            ("new/src/lib.rs", "pub fn new() {}\n"),
+        ] {
+            let path = root.join(path);
+
+            fs::write(path, content)?;
+        }
+
+        git(&["add", "--all"])?;
+        git(&["commit", "-m", "Prepare integration scenario"])?;
+
+        fs::write(root.join("new/src/lib.rs"), "use values::{a10, a9};\n")?;
+
+        git(&["add", "new/src/lib.rs"])?;
+
+        let output = command(env!("CARGO_BIN_EXE_standardizer"))
+            .arg("fix")
+            .output()?;
+
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        assert_eq!(
+            fs::read_to_string(root.join("old/src/lib.rs"))?,
+            "use values::{a10, a9};\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("new/src/lib.rs"))?,
+            "use values::{a9, a10};\n"
+        );
+        Ok(())
+    });
+
+    let cleanup = fs::remove_dir_all(&root);
+
+    match result {
+        Ok(result) => {
+            cleanup?;
+            result
+        }
+        Err(payload) => {
+            if let Err(error) = cleanup {
+                eprintln!("Repository cleanup failed: {error}");
+            }
+
+            std::panic::resume_unwind(payload)
+        }
+    }
+}

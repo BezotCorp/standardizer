@@ -1,0 +1,119 @@
+use std::{env, error::Error, fs, path::PathBuf, process::Command};
+
+#[test]
+fn inherited_rust_properties() -> Result<(), Box<dyn Error>> {
+    let mut preparation = Command::new("standardizer-prepare-test-repository");
+
+    let preparation = preparation
+        .args([
+            "untracked",
+            "--workspace",
+            "2021",
+            "--crate",
+            "engine",
+            "inherit",
+        ])
+        .output()?;
+
+    assert!(
+        preparation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preparation.stderr)
+    );
+
+    let root = PathBuf::from(String::from_utf8(preparation.stdout)?.trim());
+
+    assert_eq!(
+        root.canonicalize()?.parent(),
+        Some(env::temp_dir().canonicalize()?.as_path())
+    );
+
+    assert!(
+        root.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("standardizer-test-"))
+    );
+
+    assert!(root.join(".git").is_dir());
+
+    let result = std::panic::catch_unwind(|| -> Result<(), Box<dyn Error>> {
+        let command = |executable: &str| {
+            let mut command = Command::new(executable);
+            command.current_dir(&root);
+
+            command
+        };
+
+        let git = |args: &[&str]| -> Result<Vec<u8>, Box<dyn Error>> {
+            let output = command("git").args(args).output()?;
+
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+
+            Ok(output.stdout)
+        };
+
+        for (path, content) in [
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"engine\"]\n\n[workspace.package]\nedition = \"2021\" # shared\nrust-version = \"1.70\"\n",
+            ),
+            (
+                "engine/Cargo.toml",
+                "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition.workspace = true\nrust-version.workspace = true\n",
+            ),
+        ] {
+            let path = root.join(path);
+
+            fs::write(path, content)?;
+        }
+
+        git(&["add", "--all"])?;
+        git(&["commit", "-m", "Prepare integration scenario"])?;
+
+        fs::create_dir_all(root.join(".standardizer"))?;
+        fs::write(
+            root.join(".standardizer/team.json"),
+            r#"{"rust":{"edition":"2024","min_version":"1.85"}}"#,
+        )?;
+
+        let output = command(env!("CARGO_BIN_EXE_standardizer"))
+            .arg("fix")
+            .output()?;
+
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        assert_eq!(
+            fs::read_to_string(root.join("engine/Cargo.toml"))?,
+            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition.workspace = true\nrust-version.workspace = true\n"
+        );
+        assert!(
+            fs::read_to_string(root.join("Cargo.toml"))?.contains("edition = \"2024\" # shared\n")
+        );
+        assert!(fs::read_to_string(root.join("Cargo.toml"))?.contains(r#"rust-version = "1.85""#));
+        Ok(())
+    });
+
+    let cleanup = fs::remove_dir_all(&root);
+
+    match result {
+        Ok(result) => {
+            cleanup?;
+            result
+        }
+        Err(payload) => {
+            if let Err(error) = cleanup {
+                eprintln!("Repository cleanup failed: {error}");
+            }
+
+            std::panic::resume_unwind(payload)
+        }
+    }
+}
