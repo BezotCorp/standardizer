@@ -1,9 +1,9 @@
-#![cfg(unix)]
-
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
+mod simulators;
+
 #[test]
-fn missing_formatter() -> Result<(), Box<dyn Error>> {
+fn formatter_path_fallback() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
     let preparation = preparation.arg("tracked").output()?;
@@ -51,36 +51,25 @@ fn missing_formatter() -> Result<(), Box<dyn Error>> {
 
         git(&["commit", "-m", "Prepare integration scenario"])?;
 
-        let head = git(&["rev-parse", "HEAD"])?;
-
-        use std::os::unix::fs::symlink;
-
         let path = env::var_os("PATH").ok_or("Missing PATH")?;
 
-        let git_binary = env::split_paths(&path)
-            .map(|directory| directory.join("git"))
-            .find(|candidate| candidate.is_file())
-            .ok_or("Git executable not found")?
-            .canonicalize()?;
+        let first = root.join(".git/first-path");
 
-        let isolated_path = root.join(".git/isolated-path");
+        fs::create_dir_all(&first)?;
 
-        fs::create_dir(&isolated_path)?;
+        simulators::compile(
+            "fn main() {\n    std::process::exit(1);\n}\n",
+            &root.join(".git/simulations"),
+            &first.join(format!("rustfmt{}", env::consts::EXE_SUFFIX)),
+        )?;
 
-        symlink(git_binary, isolated_path.join("git"))?;
-
-        let original = fs::read(root.join("example.rs"))?;
-        let indexed_rust_before = git(&["show", ":example.rs"])?;
-
-        assert_eq!(indexed_rust_before, original);
+        let mut paths = vec![first];
+        paths.extend(env::split_paths(&path));
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
-            .env("PATH", &isolated_path)
+            .env("PATH", env::join_paths(paths)?)
             .arg("fix")
             .output()?;
-
-        println!("{}", String::from_utf8_lossy(&output.stdout));
-        println!("{}", String::from_utf8_lossy(&output.stderr));
 
         assert!(
             output.status.success(),
@@ -88,21 +77,10 @@ fn missing_formatter() -> Result<(), Box<dyn Error>> {
             String::from_utf8_lossy(&output.stderr)
         );
 
-        assert_eq!(
-            fs::read(root.join("example.rs"))?,
-            original,
-            "Rust source file was modified despite rustfmt being unavailable"
-        );
+        let expected = b"fn main() {\n    println!(\"hello\");\n}\n";
 
-        assert_eq!(
-            git(&["show", ":example.rs"])?,
-            indexed_rust_before,
-            "Rust index entry was modified despite rustfmt being unavailable"
-        );
-
-        assert_eq!(git(&["rev-parse", "HEAD"])?, head);
-
-        git(&["fsck", "--full"])?;
+        assert_eq!(fs::read(root.join("example.rs"))?, expected);
+        assert_eq!(git(&["show", ":example.rs"])?, expected);
 
         Ok(())
     });

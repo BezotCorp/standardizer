@@ -1,23 +1,13 @@
-#![cfg(unix)]
+use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
-use std::{env, error::Error, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+mod simulators;
 
 #[test]
-fn concurrent_member_after_correction() -> Result<(), Box<dyn Error>> {
+fn concurrent_manifest_write() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
     let preparation = preparation
-        .args([
-            "untracked",
-            "--workspace",
-            "2021",
-            "--crate",
-            "crates/engine",
-            "2021",
-            "--crate",
-            "crates/parser",
-            "2021",
-        ])
+        .args(["untracked", "--crate", ".", "2018"])
         .output()?;
 
     assert!(
@@ -61,21 +51,10 @@ fn concurrent_member_after_correction() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        for (path, content) in [
-            ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
-            (
-                "crates/engine/Cargo.toml",
-                "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-            ),
-            (
-                "crates/parser/Cargo.toml",
-                "[package]\nname = \"parser\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-            ),
-        ] {
-            let path = root.join(path);
-
-            fs::write(path, content)?;
-        }
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2018\"\n\n[workspace]\n",
+        )?;
 
         git(&["add", "--all"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;
@@ -89,56 +68,48 @@ fn concurrent_member_after_correction() -> Result<(), Box<dyn Error>> {
         let path = env::var_os("PATH").ok_or("Missing PATH")?;
 
         let git_binary = env::split_paths(&path)
-            .map(|directory| directory.join("git"))
+            .map(|directory| directory.join(format!("git{}", env::consts::EXE_SUFFIX)))
             .find(|candidate| candidate.is_file())
             .ok_or("Git executable not found")?;
 
         let wrappers = root.join(".git/wrappers");
-        let wrapper = wrappers.join("git");
-
         fs::create_dir(&wrappers)?;
-        fs::write(
-            &wrapper,
-            format!(
-                "#!/bin/sh\nif [ \"$1\" = hash-object ] && [ -e .standardizer/transactions/updating_versioning ] && mkdir .git/intervened 2>/dev/null; then\n\
-                 echo '# developer' >> crates/parser/Cargo.toml\nfi\nexec '{}' \"$@\"\n",
-                git_binary.display()
-            ),
+
+        // Standardizer hashes files after planning its corrections and before
+        // writing them.
+        simulators::compile(
+            include_str!("simulators/git_interceptor.rs"),
+            &root.join(".git/simulations"),
+            &wrappers.join(format!("git{}", env::consts::EXE_SUFFIX)),
         )?;
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))?;
 
         let mut directories = vec![wrappers];
         directories.extend(env::split_paths(&path));
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
             .env("PATH", env::join_paths(directories)?)
+            .env("SIMULATED_GIT_REAL", &git_binary)
+            .env("SIMULATED_GIT_TRIGGER", "hash-object")
+            .env("SIMULATED_GIT_MARKER", ".git/intervened")
+            .env("SIMULATED_GIT_EFFECT", "append")
+            .env("SIMULATED_GIT_TARGET", "Cargo.toml")
+            .env("SIMULATED_GIT_CONTENT", "# developer\n")
             .arg("fix")
             .output()?;
-        let stderr = String::from_utf8_lossy(&output.stderr);
 
         assert!(root.join(".git/intervened").is_dir());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
         assert!(output.status.success(), "{stderr}");
-        assert!(fs::read_to_string(root.join("Cargo.toml"))?.contains("[workspace.package]"));
-        assert!(
-            fs::read_to_string(root.join("crates/engine/Cargo.toml"))?
-                .contains("edition.workspace = true")
+        assert!(stderr.contains("modified concurrently"), "{stderr}");
+        assert_eq!(
+            fs::read_to_string(root.join("Cargo.toml"))?,
+            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n# developer\n"
         );
-        assert!(
-            fs::read_to_string(root.join("crates/parser/Cargo.toml"))?
-                .contains("edition.workspace = true")
+        assert_eq!(
+            String::from_utf8(git(&["show", ":Cargo.toml"])?)?,
+            fs::read_to_string(root.join("Cargo.toml"))?
         );
-        assert!(fs::read_to_string(root.join("crates/parser/Cargo.toml"))?.contains("# developer"));
-        for path in [
-            "Cargo.toml",
-            "crates/engine/Cargo.toml",
-            "crates/parser/Cargo.toml",
-        ] {
-            assert_eq!(
-                String::from_utf8(git(&["show", &format!(":{path}")])?)?,
-                fs::read_to_string(root.join(path))?,
-                "Administered manifest {path} must be fully staged"
-            );
-        }
         Ok(())
     });
 

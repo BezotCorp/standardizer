@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 

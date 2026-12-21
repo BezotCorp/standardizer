@@ -1,9 +1,9 @@
-#![cfg(unix)]
-
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
+mod simulators;
+
 #[test]
-fn formatter_path_fallback() -> Result<(), Box<dyn Error>> {
+fn missing_formatter() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
     let preparation = preparation.arg("tracked").output()?;
@@ -49,29 +49,41 @@ fn formatter_path_fallback() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        use std::os::unix::fs::PermissionsExt;
-
         git(&["commit", "-m", "Prepare integration scenario"])?;
+
+        let head = git(&["rev-parse", "HEAD"])?;
 
         let path = env::var_os("PATH").ok_or("Missing PATH")?;
 
-        let first = root.join(".git/first-path");
+        let git_binary = env::split_paths(&path)
+            .map(|directory| directory.join(format!("git{}", env::consts::EXE_SUFFIX)))
+            .find(|candidate| candidate.is_file())
+            .ok_or("Git executable not found")?;
 
-        fs::create_dir_all(&first)?;
+        let isolated_path = root.join(".git/isolated-path");
 
-        let incompatible = first.join("rustfmt");
+        fs::create_dir(&isolated_path)?;
 
-        fs::write(&incompatible, "#!/bin/sh\nexit 1\n")?;
+        // The only executable on the search path forwards to the real Git.
+        simulators::compile(
+            include_str!("simulators/git_interceptor.rs"),
+            &root.join(".git/simulations"),
+            &isolated_path.join(format!("git{}", env::consts::EXE_SUFFIX)),
+        )?;
 
-        fs::set_permissions(&incompatible, fs::Permissions::from_mode(0o755))?;
+        let original = fs::read(root.join("example.rs"))?;
+        let indexed_rust_before = git(&["show", ":example.rs"])?;
 
-        let mut paths = vec![first];
-        paths.extend(env::split_paths(&path));
+        assert_eq!(indexed_rust_before, original);
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
-            .env("PATH", env::join_paths(paths)?)
+            .env("PATH", &isolated_path)
+            .env("SIMULATED_GIT_REAL", &git_binary)
             .arg("fix")
             .output()?;
+
+        println!("{}", String::from_utf8_lossy(&output.stdout));
+        println!("{}", String::from_utf8_lossy(&output.stderr));
 
         assert!(
             output.status.success(),
@@ -79,10 +91,21 @@ fn formatter_path_fallback() -> Result<(), Box<dyn Error>> {
             String::from_utf8_lossy(&output.stderr)
         );
 
-        let expected = b"fn main() {\n    println!(\"hello\");\n}\n";
+        assert_eq!(
+            fs::read(root.join("example.rs"))?,
+            original,
+            "Rust source file was modified despite rustfmt being unavailable"
+        );
 
-        assert_eq!(fs::read(root.join("example.rs"))?, expected);
-        assert_eq!(git(&["show", ":example.rs"])?, expected);
+        assert_eq!(
+            git(&["show", ":example.rs"])?,
+            indexed_rust_before,
+            "Rust index entry was modified despite rustfmt being unavailable"
+        );
+
+        assert_eq!(git(&["rev-parse", "HEAD"])?, head);
+
+        git(&["fsck", "--full"])?;
 
         Ok(())
     });

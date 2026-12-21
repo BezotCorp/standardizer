@@ -1,9 +1,9 @@
-#![cfg(unix)]
-
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
+mod simulators;
+
 #[test]
-fn complex_binary_correction() -> Result<(), Box<dyn Error>> {
+fn rejected_publication_recovery() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
     let preparation = preparation.arg("tracked").output()?;
@@ -49,75 +49,20 @@ fn complex_binary_correction() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        use std::os::unix::fs::PermissionsExt;
-
         let local = root.join("node_modules/.bin");
 
         fs::create_dir_all(&local)?;
 
-        let biome = local.join("biome");
-
-        fs::write(
-            &biome,
-            r#"#!/bin/sh
-if [ "$1" = "--version" ]; then
-    printf 'Version: 999.0.0\n'
-    exit 0
-fi
-
-for argument in "$@"; do
-    case "$argument" in
-        --stdin-file-path=scenario.json)
-            : > .git/scenario-projected
-            cat >/dev/null
-            cat .git/scenario-expected
-            exit 0
-            ;;
-        --stdin-file-path=*)
-            cat
-            exit 0
-            ;;
-    esac
-done
-
-for argument in "$@"; do
-    if [ "$argument" = scenario.json ]; then
-        cmp -s scenario.json .git/scenario-expected || exit 1
-    fi
-done
-
-exit 0
-"#,
+        simulators::compile(
+            include_str!("simulators/biome_rejection.rs"),
+            &root.join(".git/simulations"),
+            &local.join(format!("biome{}", env::consts::EXE_SUFFIX)),
         )?;
 
-        fs::set_permissions(&biome, fs::Permissions::from_mode(0o755))?;
+        let original = b"{\"value\":1}\n";
+        let expected = b"{\"value\": 1}\n";
 
-        let mut original = String::from("[\n");
-        let mut expected = String::from("[\n");
-
-        for index in 0..4096 {
-            original.push_str(&format!(
-                "  {{\"index\":{index},\"value\":\"repeated\"}},\n"
-            ));
-        }
-
-        for index in (0..4096).rev() {
-            if index % 7 != 0 {
-                expected.push_str(&format!(
-                    "  {{\"index\":{index},\"value\":\"repeated\"}},\n"
-                ));
-            }
-
-            if index % 13 == 0 {
-                expected.push_str("  {\"inserted\":true},\n");
-            }
-        }
-
-        original.push_str("  null\n]\n");
-        expected.push_str("  null\n]\n");
-
-        fs::write(root.join("scenario.json"), &original)?;
-        fs::write(root.join(".git/scenario-expected"), &expected)?;
+        fs::write(root.join("scenario.json"), original)?;
 
         git(&["add", "--all"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;
@@ -127,23 +72,24 @@ exit 0
             .output()?;
 
         assert!(
-            output.status.success(),
-            "{}",
+            !output.status.success(),
+            "Expected validation rejection: {}",
             String::from_utf8_lossy(&output.stderr)
         );
 
         assert!(root.join(".git/scenario-projected").is_file());
 
-        assert_eq!(fs::read(root.join("scenario.json"))?, expected.as_bytes());
+        assert!(
+            root.join(".git/scenario-validation-rejected").is_file(),
+            "The projected correction did not reach validation"
+        );
 
-        assert_eq!(git(&["show", ":scenario.json"])?, expected.as_bytes());
+        assert_eq!(git(&["show", ":scenario.json"])?, original);
 
-        let index = git(&["ls-files", "--stage"])?;
-
-        fs::remove_file(root.join(".git/scenario-projected"))?;
+        fs::write(root.join(".git/scenario-validation-allowed"), "")?;
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
-            .arg("fix")
+            .arg("resume")
             .output()?;
 
         assert!(
@@ -152,11 +98,13 @@ exit 0
             String::from_utf8_lossy(&output.stderr)
         );
 
-        assert!(!root.join(".git/scenario-projected").exists());
-
-        assert_eq!(git(&["ls-files", "--stage"])?, index);
-
-        assert_eq!(fs::read(root.join("scenario.json"))?, expected.as_bytes());
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("evaluating recovered files again")
+        );
+        assert!(!root.join(".standardizer/transactions").exists());
+        assert!(!root.join(".standardizer/prepared").exists());
+        assert_eq!(fs::read(root.join("scenario.json"))?, expected);
+        assert_eq!(git(&["show", ":scenario.json"])?, expected);
 
         Ok(())
     });

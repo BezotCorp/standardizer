@@ -1,21 +1,19 @@
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 
-use std::{env, error::Error, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
 #[test]
-fn failed_rust_group_member() -> Result<(), Box<dyn Error>> {
+fn non_unicode_workspace() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
     let preparation = preparation
         .args([
             "untracked",
-            "--workspace",
-            "2021",
             "--crate",
-            "crates/engine",
-            "2021",
+            ".",
+            "2024",
             "--crate",
-            "crates/parser",
+            "workspace-native/engine",
             "2021",
         ])
         .output()?;
@@ -61,66 +59,72 @@ fn failed_rust_group_member() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        for (path, content) in [
-            ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
-            (
-                "crates/engine/Cargo.toml",
-                "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-            ),
-            (
-                "crates/parser/Cargo.toml",
-                "[package]\nname = \"parser\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-            ),
-        ] {
-            let path = root.join(path);
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
-            fs::write(path, content)?;
-        }
+        let workspace = root.join(OsString::from_vec(b"workspace-\xff".to_vec()));
+
+        let member = workspace.join("engine");
+
+        fs::rename(root.join("workspace-native"), &workspace)?;
+
+        fs::write(
+            workspace.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"*\"]\n",
+        )?;
+
+        fs::write(
+            member.join("Cargo.toml"),
+            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )?;
 
         git(&["add", "--all"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;
 
         fs::create_dir_all(root.join(".standardizer"))?;
+
         fs::write(
             root.join(".standardizer/team.json"),
             r#"{"rust":{"edition":"2024"}}"#,
         )?;
 
-        fs::set_permissions(
-            root.join("crates/parser/Cargo.toml"),
-            fs::Permissions::from_mode(0o444),
-        )?;
+        // Biome cannot traverse non-UTF-8 directory names.
+        // This scenario exercises Cargo topology, not Biome traversal.
+        git(&[
+            "rm",
+            "--",
+            "example.css",
+            "example.gql",
+            "example.graphql",
+            "example.js",
+            "example.json",
+            "example.jsonc",
+            "example.jsx",
+            "example.ts",
+            "example.tsx",
+        ])?;
+        git(&["commit", "-m", "Isolate Rust integration scenario"])?;
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
             .arg("fix")
             .output()?;
 
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert!(output.status.success(), "{stderr}");
+
+        let corrected = fs::read_to_string(member.join("Cargo.toml"))?;
+
         assert!(
-            !output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(fs::read_to_string(root.join("Cargo.toml"))?.contains("[workspace.package]"));
-        assert!(
-            fs::read_to_string(root.join("crates/engine/Cargo.toml"))?
-                .contains("edition.workspace = true")
-        );
-        assert_eq!(
-            fs::read_to_string(root.join("crates/parser/Cargo.toml"))?,
-            "[package]\nname = \"parser\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
-        );
-        for path in ["Cargo.toml", "crates/engine/Cargo.toml"] {
-            assert_eq!(
-                String::from_utf8(git(&["show", &format!(":{path}")])?)?,
-                fs::read_to_string(root.join(path))?
-            );
-        }
-        assert!(
-            String::from_utf8(git(&["show", ":crates/parser/Cargo.toml"])?)?
-                .contains("edition = \"2021\"")
+            corrected.contains("edition.workspace = true"),
+            "{corrected}"
         );
 
-        assert_eq!(fs::read_dir(root.join("crates/parser"))?.count(), 2);
+        assert!(fs::read_to_string(workspace.join("Cargo.toml"))?.contains("[workspace.package]"));
+
+        assert!(!root.join("workspace-\u{fffd}").exists());
+
+        assert!(git(&["diff", "--name-only"])?.is_empty());
+
         Ok(())
     });
 

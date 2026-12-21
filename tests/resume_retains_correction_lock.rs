@@ -1,6 +1,6 @@
-#![cfg(unix)]
-
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
+
+mod simulators;
 
 #[test]
 fn resume_retains_correction_lock() -> Result<(), Box<dyn Error>> {
@@ -110,39 +110,30 @@ fn resume_retains_correction_lock() -> Result<(), Box<dyn Error>> {
         let path = env::var_os("PATH").ok_or("Missing PATH")?;
 
         let git_binary = env::split_paths(&path)
-            .map(|directory| directory.join("git"))
+            .map(|directory| directory.join(format!("git{}", env::consts::EXE_SUFFIX)))
             .find(|candidate| candidate.is_file())
-            .ok_or("Git executable not found")?
-            .canonicalize()?;
+            .ok_or("Git executable not found")?;
 
         let wrappers = root.join(".git/scenario-wrappers");
 
         fs::create_dir_all(&wrappers)?;
 
-        let wrapper = wrappers.join("git");
-
-        fs::write(
-            &wrapper,
-            format!(
-                "#!/bin/sh\n\
-                 if [ \"$1\" = ls-files ]; then\n\
-                 : > .git/scenario-resume-entered\n\
-                 while [ ! -f .git/scenario-resume-release ]; do sleep 0.02; done\n\
-                 fi\n\
-                 exec '{}' \"$@\"\n",
-                git_binary.display()
-            ),
+        simulators::compile(
+            include_str!("simulators/git_interceptor.rs"),
+            &root.join(".git/simulations"),
+            &wrappers.join(format!("git{}", env::consts::EXE_SUFFIX)),
         )?;
-
-        use std::os::unix::fs::PermissionsExt;
-
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))?;
 
         let mut paths = vec![wrappers];
         paths.extend(env::split_paths(&path));
 
         let mut child = command(env!("CARGO_BIN_EXE_standardizer"))
             .env("PATH", env::join_paths(paths)?)
+            .env("SIMULATED_GIT_REAL", &git_binary)
+            .env("SIMULATED_GIT_TRIGGER", "ls-files")
+            .env("SIMULATED_GIT_EFFECT", "pause")
+            .env("SIMULATED_GIT_TARGET", ".git/scenario-resume-entered")
+            .env("SIMULATED_GIT_RELEASE", ".git/scenario-resume-release")
             .arg("resume")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

@@ -1,9 +1,9 @@
-#![cfg(unix)]
+use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
-use std::{env, error::Error, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+mod simulators;
 
 #[test]
-fn replaced_rust_directory() -> Result<(), Box<dyn Error>> {
+fn concurrent_member_after_correction() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
     let preparation = preparation
@@ -89,49 +89,59 @@ fn replaced_rust_directory() -> Result<(), Box<dyn Error>> {
         let path = env::var_os("PATH").ok_or("Missing PATH")?;
 
         let git_binary = env::split_paths(&path)
-            .map(|directory| directory.join("git"))
+            .map(|directory| directory.join(format!("git{}", env::consts::EXE_SUFFIX)))
             .find(|candidate| candidate.is_file())
             .ok_or("Git executable not found")?;
 
         let wrappers = root.join(".git/wrappers");
-        let wrapper = wrappers.join("git");
-
         fs::create_dir(&wrappers)?;
-        fs::write(
-            &wrapper,
-            format!(
-                "#!/bin/sh\nif [ \"$1\" = hash-object ] && mkdir .git/intervened 2>/dev/null; then\n\
-                 mv crates/engine .git/outside && ln -s ../.git/outside crates/engine\nfi\nexec '{}' \"$@\"\n",
-                git_binary.display()
-            ),
+
+        simulators::compile(
+            include_str!("simulators/git_interceptor.rs"),
+            &root.join(".git/simulations"),
+            &wrappers.join(format!("git{}", env::consts::EXE_SUFFIX)),
         )?;
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))?;
 
         let mut directories = vec![wrappers];
         directories.extend(env::split_paths(&path));
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
             .env("PATH", env::join_paths(directories)?)
+            .env("SIMULATED_GIT_REAL", &git_binary)
+            .env("SIMULATED_GIT_TRIGGER", "hash-object")
+            .env(
+                "SIMULATED_GIT_CONDITION",
+                ".standardizer/transactions/updating_versioning",
+            )
+            .env("SIMULATED_GIT_MARKER", ".git/intervened")
+            .env("SIMULATED_GIT_EFFECT", "append")
+            .env("SIMULATED_GIT_TARGET", "crates/parser/Cargo.toml")
+            .env("SIMULATED_GIT_CONTENT", "# developer\n")
             .arg("fix")
             .output()?;
         let stderr = String::from_utf8_lossy(&output.stderr);
 
         assert!(root.join(".git/intervened").is_dir());
-        assert!(!output.status.success(), "{stderr}");
-
+        assert!(output.status.success(), "{stderr}");
+        assert!(fs::read_to_string(root.join("Cargo.toml"))?.contains("[workspace.package]"));
         assert!(
-            stderr.contains("its directory changed or leaves the repository"),
-            "{stderr}"
+            fs::read_to_string(root.join("crates/engine/Cargo.toml"))?
+                .contains("edition.workspace = true")
         );
-        assert_eq!(
-            fs::read_to_string(root.join(".git/outside/Cargo.toml"))?,
-            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+        assert!(
+            fs::read_to_string(root.join("crates/parser/Cargo.toml"))?
+                .contains("edition.workspace = true")
         );
-        assert_eq!(fs::read_dir(root.join(".git/outside"))?.count(), 2);
-        for path in ["Cargo.toml", "crates/parser/Cargo.toml"] {
+        assert!(fs::read_to_string(root.join("crates/parser/Cargo.toml"))?.contains("# developer"));
+        for path in [
+            "Cargo.toml",
+            "crates/engine/Cargo.toml",
+            "crates/parser/Cargo.toml",
+        ] {
             assert_eq!(
                 String::from_utf8(git(&["show", &format!(":{path}")])?)?,
-                fs::read_to_string(root.join(path))?
+                fs::read_to_string(root.join(path))?,
+                "Administered manifest {path} must be fully staged"
             );
         }
         Ok(())

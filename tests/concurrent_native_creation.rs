@@ -1,21 +1,13 @@
-#![cfg(unix)]
-
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
+mod simulators;
+
 #[test]
-fn non_unicode_workspace() -> Result<(), Box<dyn Error>> {
+fn concurrent_native_creation() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
 
     let preparation = preparation
-        .args([
-            "untracked",
-            "--crate",
-            ".",
-            "2024",
-            "--crate",
-            "workspace-native/engine",
-            "2021",
-        ])
+        .args(["untracked", "--crate", ".", "2018"])
         .output()?;
 
     assert!(
@@ -59,72 +51,63 @@ fn non_unicode_workspace() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
-
-        let workspace = root.join(OsString::from_vec(b"workspace-\xff".to_vec()));
-
-        let member = workspace.join("engine");
-
-        fs::rename(root.join("workspace-native"), &workspace)?;
-
         fs::write(
-            workspace.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"*\"]\n",
-        )?;
-
-        fs::write(
-            member.join("Cargo.toml"),
-            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            root.join("Cargo.toml"),
+            "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2018\"\n\n[workspace]\n",
         )?;
 
         git(&["add", "--all"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;
 
         fs::create_dir_all(root.join(".standardizer"))?;
-
         fs::write(
             root.join(".standardizer/team.json"),
-            r#"{"rust":{"edition":"2024"}}"#,
+            r#"{"rust":{"version":"stable"}}"#,
         )?;
 
-        // Biome cannot traverse non-UTF-8 directory names.
-        // This scenario exercises Cargo topology, not Biome traversal.
-        git(&[
-            "rm",
-            "--",
-            "example.css",
-            "example.gql",
-            "example.graphql",
-            "example.js",
-            "example.json",
-            "example.jsonc",
-            "example.jsx",
-            "example.ts",
-            "example.tsx",
-        ])?;
-        git(&["commit", "-m", "Isolate Rust integration scenario"])?;
+        let path = env::var_os("PATH").ok_or("Missing PATH")?;
+
+        let git_binary = env::split_paths(&path)
+            .map(|directory| directory.join(format!("git{}", env::consts::EXE_SUFFIX)))
+            .find(|candidate| candidate.is_file())
+            .ok_or("Git executable not found")?;
+
+        let wrappers = root.join(".git/wrappers");
+        fs::create_dir(&wrappers)?;
+
+        simulators::compile(
+            include_str!("simulators/git_interceptor.rs"),
+            &root.join(".git/simulations"),
+            &wrappers.join(format!("git{}", env::consts::EXE_SUFFIX)),
+        )?;
+
+        let mut directories = vec![wrappers];
+        directories.extend(env::split_paths(&path));
 
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
+            .env("PATH", env::join_paths(directories)?)
+            .env("SIMULATED_GIT_REAL", &git_binary)
+            .env("SIMULATED_GIT_TRIGGER", "hash-object")
+            .env("SIMULATED_GIT_MARKER", ".git/intervened")
+            .env("SIMULATED_GIT_EFFECT", "create")
+            .env("SIMULATED_GIT_TARGET", "rust-toolchain.toml")
+            .env("SIMULATED_GIT_CONTENT", "# developer\n")
             .arg("fix")
             .output()?;
 
+        assert!(root.join(".git/intervened").is_dir());
         let stderr = String::from_utf8_lossy(&output.stderr);
 
         assert!(output.status.success(), "{stderr}");
-
-        let corrected = fs::read_to_string(member.join("Cargo.toml"))?;
-
-        assert!(
-            corrected.contains("edition.workspace = true"),
-            "{corrected}"
+        assert!(stderr.contains("modified concurrently"), "{stderr}");
+        assert_eq!(
+            fs::read_to_string(root.join("rust-toolchain.toml"))?,
+            "[toolchain]\nchannel = \"stable\"\n# developer\n"
         );
-
-        assert!(fs::read_to_string(workspace.join("Cargo.toml"))?.contains("[workspace.package]"));
-
-        assert!(!root.join("workspace-\u{fffd}").exists());
-
-        assert!(git(&["diff", "--name-only"])?.is_empty());
-
+        assert_eq!(
+            String::from_utf8(git(&["show", ":rust-toolchain.toml"])?)?,
+            fs::read_to_string(root.join("rust-toolchain.toml"))?
+        );
         Ok(())
     });
 

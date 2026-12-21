@@ -1,6 +1,14 @@
-#![cfg(unix)]
+use std::{
+    env,
+    error::Error,
+    fs,
+    path::PathBuf,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
-use std::{env, error::Error, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+mod simulators;
 
 #[test]
 fn interrupted_versioning() -> Result<(), Box<dyn Error>> {
@@ -67,35 +75,60 @@ fn interrupted_versioning() -> Result<(), Box<dyn Error>> {
 
         let path = env::var_os("PATH").ok_or("Missing PATH")?;
         let git_binary = env::split_paths(&path)
-            .map(|directory| directory.join("git"))
+            .map(|directory| directory.join(format!("git{}", env::consts::EXE_SUFFIX)))
             .find(|candidate| candidate.is_file())
             .ok_or("Git executable not found")?;
         let wrappers = root.join(".git/wrappers");
-        let wrapper = wrappers.join("git");
-
         fs::create_dir(&wrappers)?;
-        // Kills Standardizer as it starts staging, once.
-        fs::write(
-            &wrapper,
-            format!(
-                "#!/bin/sh\nif [ \"$1\" = add ] && mkdir .git/intervened 2>/dev/null; then\n\
-                 kill -9 $PPID\nexit 1\nfi\nexec '{}' \"$@\"\n",
-                git_binary.display()
-            ),
+
+        // Holds the first staging operation until the test has killed
+        // Standardizer, so that the interruption happens exactly there.
+        simulators::compile(
+            include_str!("simulators/git_interceptor.rs"),
+            &root.join(".git/simulations"),
+            &wrappers.join(format!("git{}", env::consts::EXE_SUFFIX)),
         )?;
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))?;
 
         let mut directories = vec![wrappers];
         directories.extend(env::split_paths(&path));
 
         let index = git(&["ls-files", "--stage"])?;
-        let interrupted = command(env!("CARGO_BIN_EXE_standardizer"))
+        let mut interrupted = command(env!("CARGO_BIN_EXE_standardizer"))
             .env("PATH", env::join_paths(directories)?)
+            .env("SIMULATED_GIT_REAL", &git_binary)
+            .env("SIMULATED_GIT_TRIGGER", "add")
+            .env("SIMULATED_GIT_MARKER", ".git/intervened")
+            .env("SIMULATED_GIT_EFFECT", "hold")
+            .env("SIMULATED_GIT_RELEASE", ".git/release")
             .arg("fix")
-            .output()?;
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
         let transactions = root.join(".standardizer/transactions");
 
-        assert!(!interrupted.status.success());
+        let deadline = Instant::now() + Duration::from_secs(30);
+
+        while !root.join(".git/intervened").exists() && Instant::now() < deadline {
+            assert!(
+                interrupted.try_wait()?.is_none(),
+                "Standardizer finished before staging started"
+            );
+
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        assert!(
+            root.join(".git/intervened").is_dir(),
+            "Standardizer did not start staging"
+        );
+
+        interrupted.kill()?;
+
+        let status = interrupted.wait()?;
+
+        fs::write(root.join(".git/release"), "")?;
+
+        assert!(!status.success());
         assert!(transactions.join("updating_versioning").is_file());
         assert_eq!(git(&["ls-files", "--stage"])?, index);
 

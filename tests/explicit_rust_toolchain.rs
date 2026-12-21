@@ -56,20 +56,48 @@ fn explicit_rust_toolchain() -> Result<(), Box<dyn Error>> {
 
         fs::create_dir_all(&impostors)?;
 
-        for tool in ["rustc", "rustfmt"] {
-            let path = impostors.join(tool);
+        let source = impostors.join("impostor.rs");
 
-            fs::write(
-                &path,
-                format!(
-                    "#!/bin/sh\n: > '{}'\nexit 1\n",
-                    root.join(format!(".git/{tool}-used")).display()
-                ),
-            )?;
+        fs::write(
+            &source,
+            r#"
+use std::{env, fs, process};
 
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
-        }
+fn main() {
+    let executable = env::current_exe().expect("Missing executable path");
+    let tool = executable
+        .file_stem()
+        .expect("Missing executable name")
+        .to_string_lossy();
+
+    let marker = executable
+        .parent()
+        .and_then(|directory| directory.parent())
+        .expect("Missing Git directory")
+        .join(format!("{tool}-used"));
+
+    fs::write(marker, []).expect("Cannot write invocation marker");
+    process::exit(1);
+}
+"#,
+        )?;
+
+        let compiler = impostors.join(format!("rustc{}", env::consts::EXE_SUFFIX));
+        let formatter = impostors.join(format!("rustfmt{}", env::consts::EXE_SUFFIX));
+
+        let compilation = command("rustc")
+            .arg(&source)
+            .arg("-o")
+            .arg(&compiler)
+            .output()?;
+
+        assert!(
+            compilation.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compilation.stderr)
+        );
+
+        fs::copy(&compiler, &formatter)?;
 
         let path = env::var_os("PATH").ok_or("Missing PATH")?;
         let mut paths = vec![impostors.clone()];
