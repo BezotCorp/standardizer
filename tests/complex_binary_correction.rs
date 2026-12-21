@@ -1,7 +1,5 @@
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
-use crate::simulators;
-
 #[test]
 fn complex_binary_correction() -> Result<(), Box<dyn Error>> {
     let mut preparation = Command::new("standardizer-prepare-test-repository");
@@ -49,14 +47,9 @@ fn complex_binary_correction() -> Result<(), Box<dyn Error>> {
             Ok(output.stdout)
         };
 
-        let local = root.join("node_modules/.bin");
-
-        fs::create_dir_all(&local)?;
-
-        simulators::compile(
-            include_str!("simulators/biome_projection.rs"),
-            &root.join(".git/simulations"),
-            &local.join(format!("biome{}", env::consts::EXE_SUFFIX)),
+        fs::write(
+            root.join("biome.json"),
+            r#"{"formatter":{"indentStyle":"space","indentWidth":2},"json":{"formatter":{"expand":"always"}}}"#,
         )?;
 
         let mut original = String::from("[\n");
@@ -64,31 +57,23 @@ fn complex_binary_correction() -> Result<(), Box<dyn Error>> {
 
         for index in 0..4096 {
             original.push_str(&format!(
-                "  {{\"index\":{index},\"value\":\"repeated\"}},\n"
+                "{{\n\"index\":{index},\"value\":\"repeated\"\n}},\n"
+            ));
+            expected.push_str(&format!(
+                "  {{\n    \"index\": {index},\n    \"value\": \"repeated\"\n  }},\n"
             ));
         }
 
-        for index in (0..4096).rev() {
-            if index % 7 != 0 {
-                expected.push_str(&format!(
-                    "  {{\"index\":{index},\"value\":\"repeated\"}},\n"
-                ));
-            }
-
-            if index % 13 == 0 {
-                expected.push_str("  {\"inserted\":true},\n");
-            }
-        }
-
-        original.push_str("  null\n]\n");
+        original.push_str("null\n]\n");
         expected.push_str("  null\n]\n");
 
+        assert_ne!(original, expected);
         fs::write(root.join("scenario.json"), &original)?;
-        fs::write(root.join(".git/scenario-expected"), &expected)?;
 
         git(&["add", "--all"])?;
         git(&["commit", "-m", "Prepare integration scenario"])?;
 
+        let head = git(&["rev-parse", "HEAD"])?;
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
             .arg("fix")
             .output()?;
@@ -98,8 +83,6 @@ fn complex_binary_correction() -> Result<(), Box<dyn Error>> {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-
-        assert!(root.join(".git/scenario-projected").is_file());
 
         assert_eq!(fs::read(root.join("scenario.json"))?, expected.as_bytes());
 
@@ -107,8 +90,6 @@ fn complex_binary_correction() -> Result<(), Box<dyn Error>> {
 
         let index = git(&["ls-files", "--stage"])?;
 
-        fs::remove_file(root.join(".git/scenario-projected"))?;
-
         let output = command(env!("CARGO_BIN_EXE_standardizer"))
             .arg("fix")
             .output()?;
@@ -119,11 +100,13 @@ fn complex_binary_correction() -> Result<(), Box<dyn Error>> {
             String::from_utf8_lossy(&output.stderr)
         );
 
-        assert!(!root.join(".git/scenario-projected").exists());
-
         assert_eq!(git(&["ls-files", "--stage"])?, index);
 
         assert_eq!(fs::read(root.join("scenario.json"))?, expected.as_bytes());
+
+        assert_eq!(git(&["rev-parse", "HEAD"])?, head);
+        assert!(!root.join(".standardizer/transactions").exists());
+        assert!(!root.join(".standardizer/prepared").exists());
 
         Ok(())
     });
