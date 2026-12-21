@@ -1,6 +1,13 @@
-use std::{env, error::Error, fs, path::PathBuf, process::Command};
-
-use crate::simulators;
+use std::{
+    env,
+    error::Error,
+    fs,
+    io::{BufRead, BufReader},
+    path::PathBuf,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn concurrent_member_after_correction() -> Result<(), Box<dyn Error>> {
@@ -86,43 +93,86 @@ fn concurrent_member_after_correction() -> Result<(), Box<dyn Error>> {
             r#"{"rust":{"edition":"2024"}}"#,
         )?;
 
-        let path = env::var_os("PATH").ok_or("Missing PATH")?;
+        let head = git(&["rev-parse", "HEAD"])?;
+        let index = git(&["ls-files", "--stage"])?;
 
-        let git_binary = env::split_paths(&path)
-            .map(|directory| directory.join(format!("git{}", env::consts::EXE_SUFFIX)))
-            .find(|candidate| candidate.is_file())
-            .ok_or("Git executable not found")?;
+        // Git itself holds the index lock until its input is closed.
+        let holder = command("git")
+            .args(["update-index", "--index-info"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let lock = root.join(".git/index.lock");
+        let deadline = Instant::now() + Duration::from_secs(10);
 
-        let wrappers = root.join(".git/wrappers");
-        fs::create_dir(&wrappers)?;
+        while !lock.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
 
-        simulators::compile(
-            include_str!("simulators/git_interceptor.rs"),
-            &root.join(".git/simulations"),
-            &wrappers.join(format!("git{}", env::consts::EXE_SUFFIX)),
-        )?;
+        if !lock.exists() {
+            let output = holder.wait_with_output()?;
 
-        let mut directories = vec![wrappers];
-        directories.extend(env::split_paths(&path));
-
-        let output = command(env!("CARGO_BIN_EXE_standardizer"))
-            .env("PATH", env::join_paths(directories)?)
-            .env("SIMULATED_GIT_REAL", &git_binary)
-            .env("SIMULATED_GIT_TRIGGER", "hash-object")
-            .env(
-                "SIMULATED_GIT_CONDITION",
-                ".standardizer/transactions/updating_versioning",
+            return Err(format!(
+                "Git did not acquire the index lock: {}",
+                String::from_utf8_lossy(&output.stderr)
             )
-            .env("SIMULATED_GIT_MARKER", ".git/intervened")
-            .env("SIMULATED_GIT_EFFECT", "append")
-            .env("SIMULATED_GIT_TARGET", "crates/parser/Cargo.toml")
-            .env("SIMULATED_GIT_CONTENT", "# developer\n")
-            .arg("fix")
-            .output()?;
-        let stderr = String::from_utf8_lossy(&output.stderr);
+            .into());
+        }
 
-        assert!(root.join(".git/intervened").is_dir());
-        assert!(output.status.success(), "{stderr}");
+        let mut child = command(env!("CARGO_BIN_EXE_standardizer"))
+            .arg("fix")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stderr = BufReader::new(child.stderr.take().ok_or("missing stderr")?);
+        let mut trace = String::new();
+
+        while stderr.read_line(&mut trace)? != 0 {
+            if trace.contains("Git index is temporarily locked") {
+                break;
+            }
+        }
+
+        let waiting = trace.contains("Git index is temporarily locked");
+        let versioning = root
+            .join(".standardizer/transactions/updating_versioning")
+            .is_file();
+        let observed_index = git(&["ls-files", "--stage"])?;
+        let manifest = root.join("crates/parser/Cargo.toml");
+        let corrected = fs::read_to_string(&manifest)?;
+
+        // Change the already published member manifest while Standardizer
+        // is waiting to version the transaction.
+        let edited = format!("{corrected}# developer\n");
+        fs::write(&manifest, &edited)?;
+
+        let holder = holder.wait_with_output()?;
+
+        for line in stderr.lines() {
+            trace.push_str(&line?);
+            trace.push('\n');
+        }
+
+        let status = child.wait()?;
+
+        assert!(
+            holder.status.success(),
+            "{}",
+            String::from_utf8_lossy(&holder.stderr)
+        );
+        assert!(waiting, "{trace}");
+        assert!(versioning, "Standardizer did not reach versioning");
+        assert_eq!(observed_index, index);
+        assert!(corrected.contains("edition.workspace = true"));
+        assert!(status.success(), "{trace}");
+        assert!(trace.contains("concurrent changes detected"), "{trace}");
+        assert_eq!(fs::read_to_string(&manifest)?, edited);
+        assert_eq!(git(&["rev-parse", "HEAD"])?, head);
+        assert!(!root.join(".standardizer/transactions").exists());
+        assert!(!root.join(".standardizer/prepared").exists());
+        assert!(!lock.exists());
+        git(&["fsck", "--full"])?;
         assert!(fs::read_to_string(root.join("Cargo.toml"))?.contains("[workspace.package]"));
         assert!(
             fs::read_to_string(root.join("crates/engine/Cargo.toml"))?
@@ -133,17 +183,16 @@ fn concurrent_member_after_correction() -> Result<(), Box<dyn Error>> {
                 .contains("edition.workspace = true")
         );
         assert!(fs::read_to_string(root.join("crates/parser/Cargo.toml"))?.contains("# developer"));
-        for path in [
-            "Cargo.toml",
-            "crates/engine/Cargo.toml",
-            "crates/parser/Cargo.toml",
-        ] {
+        for path in ["crates/engine/Cargo.toml", "crates/parser/Cargo.toml"] {
             assert_eq!(
                 String::from_utf8(git(&["show", &format!(":{path}")])?)?,
-                fs::read_to_string(root.join(path))?,
-                "Administered manifest {path} must be fully staged"
+                fs::read_to_string(root.join(path))?
             );
         }
+        assert_eq!(
+            String::from_utf8(git(&["show", ":Cargo.toml"])?)?,
+            fs::read_to_string(root.join("Cargo.toml"))?
+        );
         Ok(())
     });
 
