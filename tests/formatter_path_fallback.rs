@@ -1,6 +1,6 @@
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
-mod simulators;
+use crate::simulators;
 
 #[test]
 fn formatter_path_fallback() -> Result<(), Box<dyn Error>> {

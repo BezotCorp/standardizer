@@ -1,6 +1,6 @@
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
-mod simulators;
+use crate::simulators;
 
 #[test]
 fn rejected_publication_recovery() -> Result<(), Box<dyn Error>> {

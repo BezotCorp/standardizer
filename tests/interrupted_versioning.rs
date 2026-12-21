@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod simulators;
+use crate::simulators;
 
 #[test]
 fn interrupted_versioning() -> Result<(), Box<dyn Error>> {

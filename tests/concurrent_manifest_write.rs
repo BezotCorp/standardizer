@@ -1,6 +1,6 @@
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
-mod simulators;
+use crate::simulators;
 
 #[test]
 fn concurrent_manifest_write() -> Result<(), Box<dyn Error>> {
