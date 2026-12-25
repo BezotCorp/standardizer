@@ -57,11 +57,12 @@ impl CargoMetadata {
         Ok(Self { packages })
     }
 
-    pub(crate) fn edition(&self, path: &Path) -> Option<&str> {
+    pub(crate) fn edition(&self, path: &Path) -> &str {
         self.packages
             .iter()
             .filter(|(directory, _)| path.starts_with(directory))
             .max_by_key(|(directory, _)| directory.components().count())
             .map(|(_, edition)| edition.as_str())
+            .unwrap_or("2024")
     }
 }

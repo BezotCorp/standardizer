@@ -13,7 +13,11 @@ jobs:
       matrix:
         os:
           - ubuntu-latest
+          - ubuntu-24.04-arm
           - windows-latest
+          - windows-11-arm
+          - macos-15-intel
+          - macos-15
 
     runs-on: ${{ matrix.os }}
 
@@ -32,7 +36,47 @@ jobs:
           node-version: 26.13.1
 
       - name: Install Standardizer
-        run: cargo install standardizer --locked
+        shell: bash
+        env:
+          STANDARDIZER_VERSION: "1.2.0"
+          MATRIX_OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+
+          case "$MATRIX_OS" in
+            ubuntu-latest)
+              target="x86_64-unknown-linux-gnu"
+              checksum="e9e3ca0cb487aaedb0db3749e0297a6aaa3023ce8c020527f76d77e7b53ef785"
+              ;;
+            windows-latest)
+              target="x86_64-pc-windows-msvc"
+              checksum="0c15f1d0880f0f0442f9de65bff1687b379df736439e4b3b07c1c8ff0f15dae5"
+              ;;
+            *)
+              cargo install standardizer --version "=$STANDARDIZER_VERSION" --locked
+              exit 0
+              ;;
+          esac
+
+          directory="$RUNNER_TEMP/standardizer-$STANDARDIZER_VERSION"
+          archive="standardizer-$target.tar.gz"
+
+          mkdir -p "$directory"
+          cd "$directory"
+
+          curl --fail --location --retry 3 \
+            "https://github.com/BezotCorp/standardizer/releases/download/$STANDARDIZER_VERSION/$archive" \
+            --output "$archive"
+
+          printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check -
+
+          tar -xzf "$archive"
+
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            printf '%s\n' "$(cygpath -w "$directory")" >> "$GITHUB_PATH"
+          else
+            printf '%s\n' "$directory" >> "$GITHUB_PATH"
+          fi
 
       - name: Install Biome
         run: standardizer tools install biome

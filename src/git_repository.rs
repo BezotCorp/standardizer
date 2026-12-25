@@ -3,9 +3,11 @@ use std::{
     collections::BTreeMap,
     error::Error,
     ffi::OsString,
-    fs,
+    fs::{self, File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
     process::Command,
+    thread,
+    time::{Duration, Instant},
 };
 
 pub(crate) struct GitRepository {
@@ -46,7 +48,91 @@ impl GitRepository {
         let mut command = Command::new("git");
         command.current_dir(&self.root);
         command.env("GIT_LITERAL_PATHSPECS", "1");
+        command.env("GIT_OPTIONAL_LOCKS", "0");
+        command.env("LC_ALL", "C");
         command
+    }
+
+    pub(crate) fn fix_lock(&self) -> Result<File, Box<dyn Error>> {
+        let mut bytes = Self::output(self.git().args(["rev-parse", "--absolute-git-dir"]))?;
+
+        if bytes.last() == Some(&b'\n') {
+            bytes.pop();
+
+            #[cfg(windows)]
+            if bytes.last() == Some(&b'\r') {
+                bytes.pop();
+            }
+        }
+
+        let directory = PathBuf::from(Self::os_string(bytes)?);
+
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join("standardizer-fix.lock"))?;
+
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                eprintln!(
+                    "standardizer: another correction is running; waiting for its completion"
+                );
+
+                file.lock()?;
+
+                eprintln!(
+                    "standardizer: correction lock acquired; analyzing current repository state"
+                );
+            }
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
+
+        Ok(file)
+    }
+
+    fn update_index(
+        mut prepare: impl FnMut() -> Result<Option<Command>, Box<dyn Error>>,
+    ) -> Result<bool, Box<dyn Error>> {
+        let started = Instant::now();
+        let mut waiting = false;
+
+        loop {
+            let Some(mut command) = prepare()? else {
+                return Ok(false);
+            };
+
+            let output = command.output()?;
+
+            if output.status.success() {
+                if waiting {
+                    eprintln!("standardizer: Git index update completed");
+                }
+
+                return Ok(true);
+            }
+
+            let stderr = String::from_utf8_lossy(&output.stderr);
+
+            let locked = stderr.contains("fatal: Unable to create")
+                && stderr.contains(".lock")
+                && stderr.contains("File exists");
+
+            if !locked || started.elapsed() >= Duration::from_secs(10) {
+                return Err(format!("command failed: {command:?}: {stderr}").into());
+            }
+
+            if !waiting {
+                eprintln!(
+                    "standardizer: Git index is temporarily locked; waiting before revalidation"
+                );
+                waiting = true;
+            }
+
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn output(command: &mut Command) -> Result<Vec<u8>, Box<dyn Error>> {
@@ -303,23 +389,47 @@ impl GitRepository {
             return Ok(());
         }
 
-        if self.pending_deletions()? != deletions {
-            return Ok(());
-        }
-
-        for path in &deletions {
-            match fs::symlink_metadata(self.root.join(path)) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-                Ok(_) => return Ok(()),
-            }
-        }
-
-        Self::output(
+        let original_entries = Self::output(
             self.git()
-                .args(["rm", "--cached", "--force", "--"])
+                .args(["ls-files", "--stage", "-z", "--"])
                 .args(&deletions),
         )?;
+
+        let staged = Self::update_index(|| {
+            if self.pending_deletions()? != deletions {
+                return Ok(None);
+            }
+
+            let current_entries = Self::output(
+                self.git()
+                    .args(["ls-files", "--stage", "-z", "--"])
+                    .args(&deletions),
+            )?;
+
+            if current_entries != original_entries {
+                return Ok(None);
+            }
+
+            for path in &deletions {
+                match fs::symlink_metadata(self.root.join(path)) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                    Ok(_) => return Ok(None),
+                }
+            }
+
+            let mut command = self.git();
+
+            command
+                .args(["rm", "--cached", "--force", "--"])
+                .args(&deletions);
+
+            Ok(Some(command))
+        })?;
+
+        if !staged {
+            return Ok(());
+        }
 
         for path in deletions {
             eprintln!(
@@ -350,15 +460,24 @@ impl GitRepository {
                 continue;
             }
 
-            if !self.matches(file, blob)? {
+            let staged = Self::update_index(|| {
+                if !self.matches(file, blob)? {
+                    return Ok(None);
+                }
+
+                let mut command = self.git();
+
+                command.arg("add").arg("--").arg(file.path());
+
+                Ok(Some(command))
+            })?;
+
+            if !staged {
                 eprintln!(
                     "standardizer: skipping changed file {}",
                     file.path().display(),
                 );
-                continue;
             }
-
-            Self::output(self.git().arg("add").arg("--").arg(file.path()))?;
         }
 
         Ok(())

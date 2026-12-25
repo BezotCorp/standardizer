@@ -57,18 +57,17 @@ impl Rustfmt {
         let metadata = CargoMetadata::load(root)?;
         let mut passed = true;
 
+        let executable =
+            ToolManager::resolve(Tool::Rustfmt, Some(root))?.ok_or("Rustfmt is unavailable")?;
+
         for path in files {
             let absolute = root.join(path);
-            let executable =
-                ToolManager::resolve(Tool::Rustfmt, Some(root))?.ok_or("Rustfmt is unavailable")?;
 
             let mut command = Command::new(executable.path());
 
             command.current_dir(root);
 
-            if let Some(edition) = metadata.edition(&absolute) {
-                command.args(["--edition", edition]);
-            }
+            command.args(["--edition", metadata.edition(&absolute)]);
 
             command.args(["--config", "skip_children=true"]);
 

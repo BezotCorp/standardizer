@@ -22,4 +22,4 @@ if [ "${1:-}" = "--prepare" ]; then
   exit 0
 fi
 
-cargo test --locked "$@"
+cargo test --locked --no-fail-fast "$@"

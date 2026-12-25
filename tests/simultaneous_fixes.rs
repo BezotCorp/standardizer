@@ -66,6 +66,64 @@ fn simultaneous_fixes() -> Result<(), Box<dyn Error>> {
         git(&["commit", "-m", "Prepare integration scenario"])?;
 
         let head = git(&["rev-parse", "HEAD"])?;
+        let tracked = git(&["ls-files", "-z"])?;
+        let tracked_paths = String::from_utf8(tracked.clone())?;
+
+        let paths: Vec<&str> = tracked_paths
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .collect();
+
+        let snapshot = || -> Result<_, Box<dyn Error>> {
+            paths
+                .iter()
+                .map(|&path| fs::read(root.join(path)))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        };
+
+        let original = snapshot()?;
+        let original_index = git(&["ls-files", "--stage"])?;
+
+        let protected = b"fn protected(){println!(\"protected\");}\n";
+        fs::write(root.join("protected.rs"), protected)?;
+
+        let reference = command(env!("CARGO_BIN_EXE_standardizer"))
+            .arg("fix")
+            .output()?;
+
+        assert!(
+            reference.status.success(),
+            "Sequential fix failed:\n{}",
+            String::from_utf8_lossy(&reference.stderr),
+        );
+
+        assert_eq!(
+            fs::read(root.join("example.rs"))?,
+            b"fn main() {\n    println!(\"hello\");\n}\n",
+        );
+
+        assert_eq!(git(&["ls-files", "-z"])?, tracked);
+        assert!(git(&["diff", "--name-only"])?.is_empty());
+        assert_eq!(fs::read(root.join("protected.rs"))?, protected);
+
+        let expected = snapshot()?;
+        let expected_index = git(&["ls-files", "--stage"])?;
+        let expected_status = git(&["status", "--porcelain=v1", "--untracked-files=all"])?;
+
+        assert_ne!(original, expected);
+
+        git(&[
+            "restore",
+            "--source=HEAD",
+            "--staged",
+            "--worktree",
+            "--",
+            ".",
+        ])?;
+
+        assert_eq!(snapshot()?, original);
+        assert_eq!(git(&["ls-files", "--stage"])?, original_index);
 
         let first = command(env!("CARGO_BIN_EXE_standardizer"))
             .arg("fix")
@@ -80,41 +138,41 @@ fn simultaneous_fixes() -> Result<(), Box<dyn Error>> {
         let first = first.wait_with_output()?;
         let second = second?;
 
-        assert_eq!(
-            fs::read(root.join("example.rs"))?,
-            b"fn main() {\n    println!(\"hello\");\n}\n"
-        );
+        for (name, output) in [("First fix", &first), ("Second fix", &second)] {
+            println!("{name}: {}", output.status);
+            println!("stdout:\n{}", String::from_utf8_lossy(&output.stdout));
+            println!("stderr:\n{}", String::from_utf8_lossy(&output.stderr));
+
+            assert!(
+                output.status.success(),
+                "{name} failed: {}",
+                String::from_utf8_lossy(&output.stderr),
+            );
+        }
+
+        let actual = snapshot()?;
+
+        for (index, path) in paths.iter().enumerate() {
+            assert_eq!(
+                actual[index], expected[index],
+                "Unexpected content after concurrent fixes: {path}",
+            );
+        }
+
+        assert_eq!(git(&["ls-files", "-z"])?, tracked);
+        assert_eq!(git(&["ls-files", "--stage"])?, expected_index);
 
         assert_eq!(
-            git(&["show", ":example.rs"])?,
-            fs::read(root.join("example.rs"))?
+            git(&["status", "--porcelain=v1", "--untracked-files=all"])?,
+            expected_status,
         );
 
         assert!(git(&["diff", "--name-only"])?.is_empty());
-
+        assert_eq!(fs::read(root.join("protected.rs"))?, protected);
         assert_eq!(git(&["rev-parse", "HEAD"])?, head);
 
         git(&["fsck", "--full"])?;
-
         assert!(!root.join(".git/index.lock").exists());
-
-        for (name, output) in [("First fix", &first), ("Second fix", &second)] {
-            if output.status.success() {
-                println!("{name}: succeeded");
-                continue;
-            }
-
-            let stderr = String::from_utf8_lossy(&output.stderr);
-
-            assert!(
-                stderr.contains("fatal: Unable to create")
-                    && stderr.contains("index.lock")
-                    && stderr.contains("File exists"),
-                "{name}: unexpected failure: {stderr}"
-            );
-
-            println!("{name}: Git correctly refused concurrent index access");
-        }
 
         Ok(())
     });
