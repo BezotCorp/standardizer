@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.3.0](https://github.com/BezotCorp/standardizer/compare/1.2.0...1.3.0) (2026-12-25)
+
+### Features
+
+- coordinate concurrent corrections and recover from Git index contention ([4a08f55](https://github.com/BezotCorp/standardizer/commit/4a08f551c9d7e8699a6059ff6cae5a5b6c756acf))
+
+### Bug Fixes
+
+- default to Rust 2024 and optimize rustfmt resolution ([aae4428](https://github.com/BezotCorp/standardizer/commit/aae44289fdbe26dcd4068ef5b91f164d4ff2e063))
+
 ## [1.2.0](https://github.com/BezotCorp/standardizer/compare/1.1.0...1.2.0) (2026-11-29)
 
 ### Features
