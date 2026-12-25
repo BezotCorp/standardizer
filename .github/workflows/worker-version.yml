@@ -52,7 +52,10 @@ jobs:
           components: rustfmt
 
       - name: Install Standardizer
-        run: cargo install standardizer --locked
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/github/install-standardizer.sh
 
       - name: Install Biome
         run: standardizer tools install biome

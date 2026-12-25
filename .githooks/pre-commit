@@ -8,17 +8,8 @@ root=$(git rev-parse --show-toplevel) || {
 
 cd "$root"
 
-if command -v standardizer >/dev/null 2>&1; then
-  if ! cargo install standardizer --locked; then
-    printf 'Attention : mise à jour impossible, utilisation de la version installée.\n' >&2
-  fi
-else
-  cargo install standardizer --locked
-fi
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 
-if ! command -v standardizer >/dev/null 2>&1; then
-  printf 'Erreur : standardizer est introuvable dans PATH.\n' >&2
-  exit 1
-fi
+./scripts/local/install-standardizer.sh
 
 standardizer fix
