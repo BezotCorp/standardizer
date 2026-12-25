@@ -27,25 +27,65 @@ gh pr merge --repo "$REPO" "$HEAD_BRANCH" --merge \
   --subject "$MERGE_SUBJECT" \
   --auto
 
-for _ in {1..40}; do
-  STATE=$(gh pr view --repo "$REPO" "$HEAD_BRANCH" --json state --jq .state 2>/dev/null || echo "UNKNOWN")
-
-  if [ "$STATE" = "MERGED" ]; then
-    echo "Merged successfully into $BASE_BRANCH."
-    exit 0
+while true; do
+  if ! PR_STATE=$(gh pr view --repo "$REPO" "$PR_URL" \
+    --json state,mergeable,autoMergeRequest); then
+    echo "::warning::Unable to retrieve PR state; retrying."
+    sleep 30
+    continue
   fi
 
-  CHECKS_STATE=$(gh pr checks --repo "$REPO" "$HEAD_BRANCH" --json state --jq '[.[].state] | if any(. == "FAILURE") then "FAILED" else "PENDING" end' 2>/dev/null || echo "PENDING")
+  STATE=$(jq -er '.state' <<< "$PR_STATE")
+  MERGEABLE=$(jq -er '.mergeable' <<< "$PR_STATE")
 
-  if [ "$CHECKS_STATE" = "FAILED" ]; then
-    echo "::error::CI failed on the PR — a real issue was introduced, needs manual review."
+  case "$STATE" in
+    MERGED)
+      echo "Merged successfully into $BASE_BRANCH."
+      exit 0
+      ;;
+    CLOSED)
+      echo "::error::PR was closed without merging."
+      echo "Review here: $PR_URL"
+      exit 1
+      ;;
+  esac
+
+  if [ "$MERGEABLE" = "CONFLICTING" ]; then
+    echo "::error::PR has merge conflicts."
     echo "Review here: $PR_URL"
     exit 1
   fi
 
+  CHECKS_STATUS=0
+
+  CHECKS=$(gh pr checks --repo "$REPO" "$PR_URL" \
+    --required --json name,state,bucket 2>/dev/null) ||
+    CHECKS_STATUS=$?
+
+  case "$CHECKS_STATUS" in
+    0|1|8)
+      if jq -e 'type == "array"' <<< "$CHECKS" >/dev/null 2>&1; then
+        if jq -e 'any(.[]; .bucket == "pending")' \
+          <<< "$CHECKS" >/dev/null; then
+          echo "Required CI checks are still running."
+        elif jq -e 'any(.[]; .bucket == "fail" or .bucket == "cancel")' \
+          <<< "$CHECKS" >/dev/null; then
+          echo "::error::Required CI checks failed or were cancelled."
+          jq -r '.[] | select(.bucket == "fail" or .bucket == "cancel") | "\(.name): \(.state)"' \
+            <<< "$CHECKS"
+          echo "Review here: $PR_URL"
+          exit 1
+        else
+          echo "Waiting for GitHub to merge the PR."
+        fi
+      else
+        echo "Waiting for required CI checks to become available."
+      fi
+      ;;
+    *)
+      echo "::warning::Unable to retrieve required CI checks; retrying."
+      ;;
+  esac
+
   sleep 30
 done
-
-echo "::error::PR did not merge within 20 minutes — needs manual review."
-echo "Review here: $PR_URL"
-exit 1
