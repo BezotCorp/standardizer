@@ -67,7 +67,7 @@ NEXT_VERSION="$(
 VERSION_PREPARED=false
 if [ -n "$NEXT_VERSION" ] &&
   [ "$NEXT_VERSION" = "$CURRENT_VERSION" ] &&
-  grep -Eq "^## \[?${CURRENT_VERSION//./\\.}\]?( |\$)" CHANGELOG.md; then
+  grep -Eq "^## (\[${CURRENT_VERSION//./\\.}\]([[:space:]]|[(]|\$)|${CURRENT_VERSION//./\\.}([[:space:]]|\$))" CHANGELOG.md; then
   echo "Version $CURRENT_VERSION is already prepared (declared and present in CHANGELOG.md): no new bump."
   VERSION_PREPARED=true
   NEXT_VERSION=""
